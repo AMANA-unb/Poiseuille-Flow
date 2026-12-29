@@ -1,0 +1,6 @@
+{
+  "name": "Poiseuille Studio",
+  "description": "Software de engenharia para cálculo numérico do Número de Poiseuille (f·Re), perda de carga laminar e campo de velocidades em seções transversais arbitrárias de dutos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

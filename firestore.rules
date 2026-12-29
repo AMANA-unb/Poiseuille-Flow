@@ -1,0 +1,204 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidFluid(fluid) {
+      return fluid is map
+        && fluid.keys().hasAll([
+          'name',
+          'viscosityPaS',
+          'densityKgM3',
+          'lengthM',
+          'flowInputMode',
+          'flowRateLMin',
+          'meanVelocityMS',
+          'meshResolution'
+        ])
+        && fluid.keys().hasOnly([
+          'name',
+          'viscosityPaS',
+          'densityKgM3',
+          'lengthM',
+          'flowInputMode',
+          'flowRateLMin',
+          'meanVelocityMS',
+          'meshResolution'
+        ])
+        && fluid.name is string && fluid.name.size() >= 1 && fluid.name.size() <= 80
+        && fluid.viscosityPaS is number && fluid.viscosityPaS > 0 && fluid.viscosityPaS <= 10000
+        && fluid.densityKgM3 is number && fluid.densityKgM3 > 0 && fluid.densityKgM3 <= 50000
+        && fluid.lengthM is number && fluid.lengthM > 0 && fluid.lengthM <= 1000000
+        && fluid.flowInputMode is string && fluid.flowInputMode in ['flowRate', 'velocity']
+        && fluid.flowRateLMin is number && fluid.flowRateLMin > 0 && fluid.flowRateLMin <= 10000000
+        && fluid.meanVelocityMS is number && fluid.meanVelocityMS > 0 && fluid.meanVelocityMS <= 10000
+        && fluid.meshResolution is number && fluid.meshResolution >= 40 && fluid.meshResolution <= 2048;
+    }
+
+    function isValidResults(results) {
+      return results is map
+        && results.keys().hasAll([
+          'areaMm2',
+          'perimeterMm',
+          'dhMm',
+          'poDarcy',
+          'poFanning',
+          'velocityRatio',
+          'saintVenantEff',
+          'reynolds',
+          'dpPerMeterPa',
+          'totalDpPa',
+          'headLossM',
+          'wallShearAvgPa',
+          'wallShearMaxPa',
+          'pumpingPowerW'
+        ])
+        && results.keys().hasOnly([
+          'areaMm2',
+          'perimeterMm',
+          'dhMm',
+          'poDarcy',
+          'poFanning',
+          'velocityRatio',
+          'saintVenantEff',
+          'reynolds',
+          'dpPerMeterPa',
+          'totalDpPa',
+          'headLossM',
+          'wallShearAvgPa',
+          'wallShearMaxPa',
+          'pumpingPowerW'
+        ])
+        && results.areaMm2 is number && results.areaMm2 > 0
+        && results.perimeterMm is number && results.perimeterMm > 0
+        && results.dhMm is number && results.dhMm > 0
+        && results.poDarcy is number && results.poDarcy > 0
+        && results.poFanning is number && results.poFanning > 0
+        && results.velocityRatio is number && results.velocityRatio > 0
+        && results.saintVenantEff is number && results.saintVenantEff >= 0 && results.saintVenantEff <= 105
+        && results.reynolds is number && results.reynolds >= 0
+        && results.dpPerMeterPa is number && results.dpPerMeterPa >= 0
+        && results.totalDpPa is number && results.totalDpPa >= 0
+        && results.headLossM is number && results.headLossM >= 0
+        && results.wallShearAvgPa is number && results.wallShearAvgPa >= 0
+        && results.wallShearMaxPa is number && results.wallShearMaxPa >= 0
+        && results.pumpingPowerW is number && results.pumpingPowerW >= 0;
+    }
+
+    function isValidStudy(data) {
+      return data is map
+        && data.keys().hasAll([
+          'ownerId',
+          'title',
+          'notes',
+          'inputMode',
+          'shapeType',
+          'outerLoop',
+          'holes',
+          'params',
+          'fluid',
+          'results',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'notes',
+          'inputMode',
+          'shapeType',
+          'outerLoop',
+          'holes',
+          'params',
+          'fluid',
+          'results',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.notes is string && data.notes.size() <= 1000
+        && data.inputMode is string && data.inputMode in ['parametric', 'freehand', 'svg']
+        && data.shapeType is string && data.shapeType.size() >= 1 && data.shapeType.size() <= 40
+        && data.outerLoop is list && data.outerLoop.size() >= 3 && data.outerLoop.size() <= 400
+        && data.outerLoop[0] is map
+        && data.holes is list && data.holes.size() <= 4
+        && (data.holes.size() == 0 || data.holes[0] is map)
+        && data.params is map && data.params.keys().size() <= 20
+        && isValidFluid(data.fluid)
+        && isValidResults(data.results)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /studies/{studyId} {
+      allow get: if isSignedIn()
+        && isValidId(studyId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(studyId)
+        && isValidStudy(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(studyId)
+        && isValidStudy(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update study title and notes
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'updatedAt'])
+          ||
+          // Action 2: Update full geometry, fluid conditions, and computed results
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'notes',
+            'inputMode',
+            'shapeType',
+            'outerLoop',
+            'holes',
+            'params',
+            'fluid',
+            'results',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(studyId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

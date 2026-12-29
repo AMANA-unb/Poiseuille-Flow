@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "DuctStudy": {
+      "title": "DuctStudy",
+      "description": "Saved cross-section geometry, fluid parameters, and numerical Poiseuille head loss solution owned by an authenticated engineer.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who owns this study."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable title for the duct cross-section study."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000,
+          "description": "Optional engineering notes or patent memo observations."
+        },
+        "inputMode": {
+          "type": "string",
+          "enum": ["parametric", "freehand", "svg"],
+          "maxLength": 20,
+          "description": "Geometry entry mode used to construct the cross-section."
+        },
+        "shapeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Identifier of the parametric preset or custom/svg contour type."
+        },
+        "outerLoop": {
+          "type": "array",
+          "description": "Ordered 2D coordinates (in mm) forming the outer duct wall polygon (3 to 400 vertices)."
+        },
+        "holes": {
+          "type": "array",
+          "description": "Optional list of up to 4 internal obstacle loops (each containing a bounded list of 2D coordinates in mm)."
+        },
+        "params": {
+          "type": "object",
+          "description": "Parametric geometry parameters map (widthMm, heightMm, diameterMm, etc.)."
+        },
+        "fluid": {
+          "type": "object",
+          "description": "Fluid properties and flow operating point (name, viscosityPaS, densityKgM3, lengthM, flowInputMode, flowRateLMin, meanVelocityMS, meshResolution)."
+        },
+        "results": {
+          "type": "object",
+          "description": "Computed geometric and hydrodynamic metrics (areaMm2, perimeterMm, dhMm, poDarcy, poFanning, velocityRatio, saintVenantEff, reynolds, dpPerMeterPa, totalDpPa, headLossM, wallShearAvgPa, wallShearMaxPa, pumpingPowerW)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the study was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the study was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "notes",
+        "inputMode",
+        "shapeType",
+        "outerLoop",
+        "holes",
+        "params",
+        "fluid",
+        "results",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/studies/{studyId}": {
+      "schema": {
+        "$ref": "#/entities/DuctStudy"
+      },
+      "description": "User-owned duct cross-section Poiseuille studies."
+    }
+  }
+}
