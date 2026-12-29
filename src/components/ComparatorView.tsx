@@ -1,3 +1,4 @@
+import { metricLabel } from './QualityNotice';
 import React, { useMemo, useState } from 'react';
 import { Download, Layers, Plus, Trash2 } from 'lucide-react';
 import type { ComparisonItem, HoleLoop, Point2D } from '../types/duct';
@@ -11,7 +12,7 @@ import {
 
 interface ComparatorViewProps {
   items: ComparisonItem[];
-  onAddCurrent: () => void;
+  onAddCurrent?: () => void;
   onSeedBenchmarks: () => void;
   onRemoveItem: (id: string) => void;
   onClearAll: () => void;
@@ -99,7 +100,8 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
           <button
             type="button"
             onClick={onAddCurrent}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors whitespace-nowrap"
+            disabled={!onAddCurrent}
+            className="disabled:opacity-50 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             Adicionar Seção Atual
@@ -147,7 +149,8 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
             <button
               type="button"
               onClick={onAddCurrent}
-              className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors"
+              disabled={!onAddCurrent}
+              className="disabled:opacity-50 px-4 py-2 text-xs font-medium rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors"
             >
               Adicionar Seção Atual
             </button>
@@ -219,7 +222,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                           {item.label}
                         </span>
                         <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
-                          {formatNumber(item.metrics.saintVenantEff, 2)}%
+                          {metricLabel(item.metrics.saintVenantEff, 2)}%
                         </span>
                       </div>
                       <div className="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800/80 overflow-hidden">
@@ -298,10 +301,10 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {formatNumber(item.metrics.areaMm2, 2)}
+                          {metricLabel(item.metrics.areaMm2, 2)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {formatNumber(item.metrics.dhMm, 3)}
+                          {metricLabel(item.metrics.dhMm, 3)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-blue-700 dark:text-cyan-400">
                           {formatNumber(item.metrics.poDarcy, 4)}
@@ -326,7 +329,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                           {isBase ? 'Ref.' : formatSignedPct(deltaDpPct)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {formatNumber(item.metrics.saintVenantEff, 2)}
+                          {metricLabel(item.metrics.saintVenantEff, 2)}
                         </td>
                         <td className="py-3 px-3 text-right">
                           <button

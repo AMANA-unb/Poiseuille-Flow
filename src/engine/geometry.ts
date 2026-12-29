@@ -1,3 +1,4 @@
+import { ANNULUS_OUTER_N, annulusInnerN, annulusPo } from './annulusExact';
 import type {
   FluidConfig,
   HoleLoop,
@@ -157,11 +158,14 @@ export const DEFAULT_FLUID_CONFIG: FluidConfig = {
 export function polygonSignedArea(pts: Point2D[]): number {
   const n = pts.length;
   if (n < 3) return 0;
+  // Form the cross products in local coordinates. At a large translation
+  // the two global products can cancel out the area of a narrow rectangle.
+  const { cx, cy } = getBoundingBox(pts);
   let sum = 0;
   for (let i = 0; i < n; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % n];
-    sum += a.x * b.y - b.x * a.y;
+    sum += (a.x - cx) * (b.y - cy) - (b.x - cx) * (a.y - cy);
   }
   return 0.5 * sum;
 }
@@ -265,6 +269,43 @@ export function computeDomainGeometry(outerLoop: Point2D[], holes: HoleLoop[]) {
   return { areaMm2, perimeterMm: perimeter, dhMm };
 }
 
+
+/** Validate simple, mutually disjoint rings before subtracting hole areas. */
+export function validateDomain(outer: Point2D[], holes: HoleLoop[]) {
+  const rings = [outer, ...holes.map(h => h.points)];
+  const cross = (a: Point2D, b: Point2D, c: Point2D) =>
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const edges = rings.flatMap((ring, id) => {
+    if (ring.length < 3 || !ring.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)) ||
+        !(polygonArea(ring) > 0)) throw new Error('Contorno degenerado ou coordenadas inválidas.');
+    return ring.map((a, i) => {
+      const b = ring[(i+1) % ring.length], c = ring[(i+2) % ring.length];
+      if (Math.hypot(a.x-b.x, a.y-b.y) <= 1e-12 ||
+          (cross(a,b,c) === 0 && (a.x-b.x)*(c.x-b.x)+(a.y-b.y)*(c.y-b.y) > 0))
+        throw new Error('Aresta nula ou sobreposta. Remova vértices repetidos.');
+      return {a, b, i, id, x0: Math.min(a.x,b.x), x1: Math.max(a.x,b.x),
+        y0: Math.min(a.y,b.y), y1: Math.max(a.y,b.y)};
+    });
+  }).sort((u,v) => u.x0 - v.x0);
+  for (let i = 0; i < edges.length; i++) {
+    const u = edges[i];
+    for (let j = i + 1; j < edges.length && edges[j].x0 <= u.x1; j++) {
+      const v = edges[j], gap = Math.abs(v.i-u.i);
+      if (u.id === v.id && (gap === 1 || gap === rings[u.id].length - 1)) continue;
+      if (v.y0 > u.y1 || v.y1 < u.y0) continue;
+      if (cross(u.a,u.b,v.a) * cross(u.a,u.b,v.b) <= 0 &&
+          cross(v.a,v.b,u.a) * cross(v.a,v.b,u.b) <= 0)
+        throw new Error('Há cruzamento ou contato entre bordas. Revise os contornos e furos.');
+    }
+  }
+  for (const hole of holes) {
+    const {x,y} = hole.points[0];
+    if (!pointInPolygon(x,y,outer) ||
+        holes.some(h => h !== hole && pointInPolygon(x,y,h.points)))
+      throw new Error('Os furos devem ser internos e sem sobreposição ou aninhamento.');
+  }
+}
+
 export function generateParametricGeometry(
   shape: ParametricShapeType,
   params: ParametricParams
@@ -284,8 +325,9 @@ export function generateParametricGeometry(
     }
 
     case 'rectangle': {
-      const w = Math.max(1, params.widthMm);
-      const h = Math.max(1, params.heightMm);
+      const w = params.widthMm;
+      const h = params.heightMm;
+      if (!(w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h))) break;
       const maxR = Math.min(w, h) * 0.48;
       const cr = Math.min(maxR, Math.max(0, params.cornerRadiusMm));
       if (cr < 0.05) {
@@ -361,22 +403,25 @@ export function generateParametricGeometry(
     }
 
     case 'annulus': {
-      const ro = Math.max(2, params.diameterMm / 2);
-      const ri = Math.min(ro * 0.9, Math.max(0.5, params.innerDiameterMm / 2));
-      const maxEcc = Math.max(0, (ro - ri) * 0.85);
-      const ecc = Math.min(maxEcc, Math.max(0, params.eccentricityMm));
-      const n = 2048;
+      const ro = params.diameterMm / 2;
+      const ri = params.innerDiameterMm / 2;
+      if (!(Number.isFinite(ro) && ri > 0 && ri < ro &&
+          Number.isFinite(params.eccentricityMm) && params.eccentricityMm >= 0)) break;
+      const ecc = Math.min((ro - ri) * 0.99999, params.eccentricityMm);
+      const n = ANNULUS_OUTER_N;
       for (let i = 0; i < n; i++) {
         const theta = (2 * Math.PI * i) / n;
         pts.push({ x: ro * Math.cos(theta), y: ro * Math.sin(theta) });
       }
       const holePts: Point2D[] = [];
-      const nh = 1536;
+      const nh = annulusInnerN(ro, ri, ecc);
       for (let i = 0; i < nh; i++) {
         const theta = (2 * Math.PI * i) / nh;
         holePts.push({ x: ecc + ri * Math.cos(theta), y: ri * Math.sin(theta) });
       }
-      holes.push({ id: 'core_annulus', points: ensureCW(holePts) });
+      const core: HoleLoop = { id: 'core_annulus', points: ensureCW(holePts) };
+      if (params.eccentricityMm === 0) core.concentric = { outerRadius: ro, innerRadius: ri };
+      holes.push(core);
       break;
     }
 
@@ -398,7 +443,8 @@ export function generateParametricGeometry(
       const w = Math.max(2, params.widthMm);
       const h = Math.max(1, params.heightMm);
       const r = Math.min(w, h) / 2;
-      const straight = Math.max(0.2, Math.abs(w - h));
+      if (w === h) return generateParametricGeometry('circle', { ...params, diameterMm: w });
+      const straight = Math.abs(w - h);
       const horizontal = w >= h;
       const segs = 192;
       if (horizontal) {
@@ -444,7 +490,7 @@ export function generateParametricGeometry(
 }
 
 /**
- * Exact textbook analytical Poiseuille Number (Darcy convention: f_D * Re)
+ * Analytical or tabulated Poiseuille Number (Darcy convention: f_D * Re)
  * for standard geometries, used to verify solver accuracy.
  */
 export function getAnalyticalPoiseuilleRef(
@@ -456,9 +502,10 @@ export function getAnalyticalPoiseuilleRef(
       return 64.0;
 
     case 'rectangle': {
-      if (params.cornerRadiusMm > 0.05) return undefined;
+      if (params.cornerRadiusMm >= 0.05) return undefined;
       const a = Math.min(params.widthMm, params.heightMm);
       const b = Math.max(params.widthMm, params.heightMm);
+      if (!(a > 0 && Number.isFinite(b))) return undefined;
       const alpha = a / b;
       let sum = 0;
       for (let n = 1; n <= 25; n += 2) {
@@ -491,7 +538,7 @@ export function getAnalyticalPoiseuilleRef(
 
     case 'triangle': {
       const ratio = params.heightMm / params.widthMm;
-      if (Math.abs(ratio - Math.sqrt(3) / 2) < 0.015) {
+      if (Math.abs(ratio - Math.sqrt(3) / 2) < 1e-12) {
         return 160 / 3; // 53.333... exact equilateral triangle
       }
       return undefined;
@@ -501,19 +548,17 @@ export function getAnalyticalPoiseuilleRef(
       const n = Math.round(params.sides);
       const table: Record<number, number> = {
         3: 160 / 3,
-        4: 56.90828,
-        5: 59.04,
-        6: 60.2185,
-        8: 61.6512,
+        4: 56.90830753912458,
+        5: 58.94951,
+        6: 60.218543,
+        8: 61.650772,
       };
       return table[n];
     }
 
     case 'annulus': {
-      if (params.eccentricityMm > 0.05) return undefined;
-      const rStar = Math.min(0.95, Math.max(0.01, params.innerDiameterMm / params.diameterMm));
-      const denom = 1 + rStar * rStar + (1 - rStar * rStar) / Math.log(rStar);
-      return (64 * Math.pow(1 - rStar, 2)) / denom;
+      if (params.eccentricityMm !== 0) return undefined;
+      return annulusPo(params.diameterMm / 2, params.innerDiameterMm / 2);
     }
 
     case 'semicircle': {

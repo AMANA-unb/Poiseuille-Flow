@@ -5,8 +5,13 @@ import type {
   RichardsonVerification,
   SolverFieldResult,
   SolverMetrics,
+  SolverQuality,
 } from '../types/duct';
-import { computeDomainGeometry, getBoundingBox } from './geometry';
+import { verifyMeshes, type MeshSample } from './meshVerification';
+import { minimumFluidGap } from './fluidGap';
+import { annulusExact } from './annulusExact';
+import { rectangleSeries } from './rectangleSeries';
+import { computeDomainGeometry, getBoundingBox, validateDomain } from './geometry';
 
 interface Segment {
   x1: number;
@@ -19,6 +24,10 @@ interface Segment {
   maxY: number;
 }
 
+// Directions with a wall between two fluid nodes, including subgrid baffles.
+const WEST = 1, EAST = 2, SOUTH = 4, NORTH = 8;
+const SW = 16, SE = 32, NW = 64, NE = 128;
+
 interface MGLevel {
   nx: number;
   ny: number;
@@ -30,7 +39,9 @@ interface MGLevel {
   // Interior nodes (all 4 neighbors inside) have uniform 5-point stencil:
   //   w = (wW + wE + wS + wN + h^2 * rhs) * 0.25
   // Only cut-cell boundary nodes (~O(N) nodes instead of O(N^2)) store Shortley-Weller weights!
-  isCutCell: Uint8Array; // 1 if inside AND adjacent to at least one outside node
+  isCutCell: Uint8Array;
+  blocked: Uint8Array;
+  hiddenEdges: number;
   cutIndices: Int32Array;
   cutAW: Float64Array;
   cutAE: Float64Array;
@@ -174,6 +185,65 @@ function buildLevel(
     }
   }
 
+  // The half-open crossings above determine parity. Add vertices on grid
+  // lines afterwards: a tangent tip or a collinear edge is also a wall.
+  const rowTips = new Map<number, number[]>();
+  const colTips = new Map<number, number[]>();
+  const addTip = (tips: Map<number, number[]>, index: number, value: number) => {
+    const group = tips.get(index);
+    if (group) group.push(value);
+    else tips.set(index, [value]);
+  };
+  for (const {x1, y1} of segments) {
+    const i = Math.round((x1 - minX) / h);
+    const j = Math.round((y1 - minY) / h);
+    const onRow = j > 0 && j < ny - 1 && Math.abs(minY + j * h - y1) <= eps;
+    const onCol = i > 0 && i < nx - 1 && Math.abs(minX + i * h - x1) <= eps;
+    if (onRow) addTip(rowTips, j, x1);
+    if (onCol) addTip(colTips, i, y1);
+    if (onRow && onCol) insideMask[j * nx + i] = 0;
+  }
+  for (const [j, xs] of rowTips) rowCrossings[j] = Float64Array.from([...rowCrossings[j], ...xs]).sort();
+  for (const [i, ys] of colTips) colCrossings[i] = Float64Array.from([...colCrossings[i], ...ys]).sort();
+
+  // Mark each intercepted fluid-fluid link once, in both directions. Each
+  // side uses its OWN nearest wall in the Shortley-Weller stencil below.
+  const blocked = new Uint8Array(total);
+  let hiddenEdges = 0;
+  // In a cell crossed by a baffle, also suppress both diagonal transfers.
+  // Otherwise bilinear interpolation can carry coarse errors through a wall.
+  const blockDiagonals = (sw: number) => {
+    blocked[sw] |= NE;
+    blocked[sw + 1] |= NW;
+    blocked[sw + nx] |= SE;
+    blocked[sw + nx + 1] |= SW;
+  };
+  const block = (a: number, b: number, forward: number, backward: number) => {
+    if (insideMask[a] && insideMask[b] && !(blocked[a] & forward)) {
+      blocked[a] |= forward;
+      blocked[b] |= backward;
+      blockDiagonals(a);
+      blockDiagonals(a - (forward === EAST ? nx : 1));
+      hiddenEdges++;
+    }
+  };
+  for (let j = 1; j < ny - 1; j++) {
+    for (const x of rowCrossings[j]) {
+      const i = Math.floor((x - minX) / h);
+      if (i < 1 || i >= nx - 2) continue;
+      const a = j * nx + i;
+      block(a, a + 1, EAST, WEST);
+    }
+  }
+  for (let i = 1; i < nx - 1; i++) {
+    for (const y of colCrossings[i]) {
+      const j = Math.floor((y - minY) / h);
+      if (j < 1 || j >= ny - 2) continue;
+      const a = j * nx + i;
+      block(a, a + nx, NORTH, SOUTH);
+    }
+  }
+
   // Identify cut-cells and count interior nodes
   const isCutCell = new Uint8Array(total);
   const cutList: number[] = [];
@@ -186,6 +256,7 @@ function buildLevel(
       if (!insideMask[idx]) continue;
       insideCount++;
       if (
+        (blocked[idx] & (WEST | EAST | NORTH | SOUTH)) ||
         !insideMask[idx - 1] ||
         !insideMask[idx + 1] ||
         !insideMask[idx - nx] ||
@@ -262,10 +333,14 @@ function buildLevel(
     const x = minX + i * h;
     const y = minY + j * h;
 
-    const thW = insideMask[idx - 1] ? 1.0 : findNearestBelow(rowCrossings[j], x, h);
-    const thE = insideMask[idx + 1] ? 1.0 : findNearestAbove(rowCrossings[j], x, h);
-    const thS = insideMask[idx - nx] ? 1.0 : findNearestBelow(colCrossings[i], y, h);
-    const thN = insideMask[idx + nx] ? 1.0 : findNearestAbove(colCrossings[i], y, h);
+    const openW = insideMask[idx - 1] && !(blocked[idx] & WEST);
+    const thW = openW ? 1.0 : findNearestBelow(rowCrossings[j], x, h);
+    const openE = insideMask[idx + 1] && !(blocked[idx] & EAST);
+    const thE = openE ? 1.0 : findNearestAbove(rowCrossings[j], x, h);
+    const openS = insideMask[idx - nx] && !(blocked[idx] & SOUTH);
+    const thS = openS ? 1.0 : findNearestBelow(colCrossings[i], y, h);
+    const openN = insideMask[idx + nx] && !(blocked[idx] & NORTH);
+    const thN = openN ? 1.0 : findNearestAbove(colCrossings[i], y, h);
 
     cutTW[c] = thW;
     cutTE[c] = thE;
@@ -278,10 +353,10 @@ function buildLevel(
     const cN = 1.0 / (thN * (thS + thN));
     const cC = 1.0 / (thW * thE) + 1.0 / (thS * thN);
 
-    cutAW[c] = insideMask[idx - 1] ? cW : 0;
-    cutAE[c] = insideMask[idx + 1] ? cE : 0;
-    cutAS[c] = insideMask[idx - nx] ? cS : 0;
-    cutAN[c] = insideMask[idx + nx] ? cN : 0;
+    cutAW[c] = openW ? cW : 0;
+    cutAE[c] = openE ? cE : 0;
+    cutAS[c] = openS ? cS : 0;
+    cutAN[c] = openN ? cN : 0;
     cutInvAC[c] = 1.0 / cC;
   }
 
@@ -293,6 +368,8 @@ function buildLevel(
     h,
     insideMask,
     isCutCell,
+    blocked,
+    hiddenEdges,
     cutIndices,
     cutAW,
     cutAE,
@@ -399,7 +476,8 @@ function computeResidual(lvl: MGLevel): number {
 
 /**
  * Full-weighting restriction from fine residual -> coarse rhs.
- * Respects domain boundaries by clamping outside fine values to 0.
+ * R = P^T / 4. Both transfer operators skip the same intercepted links.
+ * Outside nodes and blocked contributions have zero value, without renormalization.
  */
 function restrictResidual(fine: MGLevel, coarse: MGLevel) {
   const { nx: fnx, ny: fny, res: fres } = fine;
@@ -419,14 +497,18 @@ function restrictResidual(fine: MGLevel, coarse: MGLevel) {
       if (ifine < 1 || ifine >= fnx - 1) continue;
 
       const fIdx = frowOff + ifine;
+      const mask = fine.blocked[fIdx];
       crhs[cIdx] =
         0.25 * fres[fIdx] +
-        0.125 * (fres[fIdx - 1] + fres[fIdx + 1] + fres[fIdx - fnx] + fres[fIdx + fnx]) +
+        0.125 * ((mask & WEST ? 0 : fres[fIdx - 1]) +
+                   (mask & EAST ? 0 : fres[fIdx + 1]) +
+                   (mask & SOUTH ? 0 : fres[fIdx - fnx]) +
+                   (mask & NORTH ? 0 : fres[fIdx + fnx])) +
         0.0625 *
-          (fres[fIdx - fnx - 1] +
-            fres[fIdx - fnx + 1] +
-            fres[fIdx + fnx - 1] +
-            fres[fIdx + fnx + 1]);
+          ((mask & SW ? 0 : fres[fIdx - fnx - 1]) +
+            (mask & SE ? 0 : fres[fIdx - fnx + 1]) +
+            (mask & NW ? 0 : fres[fIdx + fnx - 1]) +
+            (mask & NE ? 0 : fres[fIdx + fnx + 1]));
     }
   }
 }
@@ -453,14 +535,20 @@ function prolongateAdd(coarse: MGLevel, fine: MGLevel) {
       const dx = ifine & 1;
       if (ic >= cnx - 1) continue;
 
+      const mask = fine.blocked[fIdx];
       if (dx === 0 && dy === 0) {
         fu[fIdx] += cu[crow0 + ic];
       } else if (dx === 1 && dy === 0) {
-        fu[fIdx] += 0.5 * (cu[crow0 + ic] + cu[crow0 + ic + 1]);
+        fu[fIdx] += 0.5 * ((mask & WEST ? 0 : cu[crow0 + ic]) +
+                             (mask & EAST ? 0 : cu[crow0 + ic + 1]));
       } else if (dx === 0 && dy === 1) {
-        fu[fIdx] += 0.5 * (cu[crow0 + ic] + cu[crow1 + ic]);
+        fu[fIdx] += 0.5 * ((mask & SOUTH ? 0 : cu[crow0 + ic]) +
+                             (mask & NORTH ? 0 : cu[crow1 + ic]));
       } else {
-        fu[fIdx] += 0.25 * (cu[crow0 + ic] + cu[crow0 + ic + 1] + cu[crow1 + ic] + cu[crow1 + ic + 1]);
+        fu[fIdx] += 0.25 * ((mask & SW ? 0 : cu[crow0 + ic]) +
+                              (mask & SE ? 0 : cu[crow0 + ic + 1]) +
+                              (mask & NW ? 0 : cu[crow1 + ic]) +
+                              (mask & NE ? 0 : cu[crow1 + ic + 1]));
       }
     }
   }
@@ -492,6 +580,31 @@ function vCycle(levels: MGLevel[], levelIdx: number) {
   smoothRBGS(lvl, 3, 1.0);
 }
 
+function gridLayout(outerLoop: Point2D[], holes: HoleLoop[], targetRes: number) {
+  const bbox = getBoundingBox(outerLoop, holes);
+  const maxDim = Math.max(bbox.width, bbox.height, 1e-3);
+
+  // Align grid dimensions to 2^k * m + 1 so Multigrid coarsening (nx_c = (nx-1)/2 + 1) is exact!
+  let numLevels = 1;
+  let tmp = targetRes;
+  while (tmp >= 28 && numLevels < 7) {
+    tmp = Math.floor(tmp / 2);
+    numLevels++;
+  }
+  const stride = 1 << (numLevels - 1);
+
+  const hRaw = maxDim / Math.max(16, targetRes - 4);
+  const cellsX = Math.ceil((Math.ceil(bbox.width / hRaw) + 4) / stride) * stride;
+  const cellsY = Math.ceil((Math.ceil(bbox.height / hRaw) + 4) / stride) * stride;
+
+  // Use exact uniform spacing h from cellsX / cellsY
+  const h0 = Math.max(bbox.width / Math.max(1, cellsX - 4), bbox.height / Math.max(1, cellsY - 4));
+  const minX0 = bbox.cx - 0.5 * cellsX * h0;
+  const minY0 = bbox.cy - 0.5 * cellsY * h0;
+
+  return { h0, cellsX, cellsY, numLevels, minX0, minY0 };
+}
+
 /**
  * Solves -nabla^2 w = 1 on a single target grid resolution using Geometric Multigrid (FMG + V-Cycles).
  */
@@ -511,29 +624,7 @@ function solveSingleGridMultigrid(
   vCycles: number;
   residual: number;
 } {
-  const bbox = getBoundingBox(outerLoop, holes);
-  const maxDim = Math.max(bbox.width, bbox.height, 1e-3);
-
-  // Align grid dimensions to 2^k * m + 1 so Multigrid coarsening (nx_c = (nx-1)/2 + 1) is exact!
-  let numLevels = 1;
-  let tmp = targetRes;
-  while (tmp >= 28 && numLevels < 7) {
-    tmp = Math.floor(tmp / 2);
-    numLevels++;
-  }
-  const stride = 1 << (numLevels - 1);
-
-  const hRaw = maxDim / Math.max(16, targetRes - 4);
-  const cellsX = Math.ceil((Math.ceil(bbox.width / hRaw) + 4) / stride) * stride;
-  const cellsY = Math.ceil((Math.ceil(bbox.height / hRaw) + 4) / stride) * stride;
-  const nx0 = cellsX + 1;
-  const ny0 = cellsY + 1;
-
-  // Use exact uniform spacing h from cellsX / cellsY
-  const h0 = Math.max(bbox.width / Math.max(1, cellsX - 4), bbox.height / Math.max(1, cellsY - 4));
-  const minX0 = bbox.cx - 0.5 * cellsX * h0;
-  const minY0 = bbox.cy - 0.5 * cellsY * h0;
-
+  const { h0, cellsX, cellsY, numLevels, minX0, minY0 } = gridLayout(outerLoop, holes, targetRes);
   // Build Multigrid hierarchy from finest (0) to coarsest (numLevels - 1)
   const levels: MGLevel[] = [];
   for (let l = 0; l < numLevels; l++) {
@@ -546,7 +637,7 @@ function solveSingleGridMultigrid(
 
   const fine = levels[0];
   if (fine.insideCount === 0) {
-    return { fine, poDarcy: 64, wMean: 1, wMax: 1, integralW: 1, vCycles: 0, residual: 0 };
+    return { fine, poDarcy: NaN, wMean: NaN, wMax: NaN, integralW: 0, vCycles: 0, residual: Infinity };
   }
 
   // Full Multigrid (FMG) bootstrap: solve coarsest -> prolongate -> V-cycle up to finest
@@ -565,7 +656,7 @@ function solveSingleGridMultigrid(
     }
   }
 
-  // Additional V-cycles on finest grid until L2 residual < 1e-10 (machine-clean Poiseuille!)
+  // Stop on the discrete RMS residual. This is separate from spatial accuracy.
   const maxCycles = 26;
   const targetTol = 1e-10;
   let cycles = 1;
@@ -577,7 +668,7 @@ function solveSingleGridMultigrid(
     residual = computeResidual(fine);
   }
 
-  // Exact cut-cell composite trapezoidal quadrature for integralW = int_Omega w dA!
+  // Cut-cell composite trapezoidal quadrature for integralW = int_Omega w dA.
   // Interior cell weight = h^2; cut-cell weight = ((thW + thE)/2) * ((thS + thN)/2) * h^2
   const h2 = fine.h * fine.h;
   const { insideMask, isCutCell, cutIndices, cutTW, cutTE, cutTS, cutTN, u } = fine;
@@ -627,7 +718,7 @@ function buildDisplayField(fine: MGLevel, maxDisplayDim = 240) {
     cutMap.set(cutIndices[c], c);
   }
 
-  // Compute exact max wall shear gradient on the full fine grid first
+  // Estimate the maximum wall gradient before display decimation.
   let wallShearMaxGrad = 0;
   for (let c = 0; c < cutIndices.length; c++) {
     const idx = cutIndices[c];
@@ -637,31 +728,33 @@ function buildDisplayField(fine: MGLevel, maxDisplayDim = 240) {
     const thS = cutTS[c];
     const thN = cutTN[c];
 
-    const gW = !insideMask[idx - 1] ? w / (thW * h) + 0.5 * thW * h : 0;
-    const gE = !insideMask[idx + 1] ? w / (thE * h) + 0.5 * thE * h : 0;
-    const gS = !insideMask[idx - nx] ? w / (thS * h) + 0.5 * thS * h : 0;
-    const gN = !insideMask[idx + nx] ? w / (thN * h) + 0.5 * thN * h : 0;
+    const gW = !fine.cutAW[c] ? w / (thW * h) + 0.5 * thW * h : 0;
+    const gE = !fine.cutAE[c] ? w / (thE * h) + 0.5 * thE * h : 0;
+    const gS = !fine.cutAS[c] ? w / (thS * h) + 0.5 * thS * h : 0;
+    const gN = !fine.cutAN[c] ? w / (thN * h) + 0.5 * thN * h : 0;
     const mag = Math.hypot(Math.max(gW, gE), Math.max(gS, gN));
     if (mag > wallShearMaxGrad) wallShearMaxGrad = mag;
   }
 
-  const maxSide = Math.max(nx, ny);
-  const stride = maxSide > maxDisplayDim ? Math.ceil(maxSide / maxDisplayDim) : 1;
-  const dnx = Math.floor((nx - 1) / stride) + 1;
-  const dny = Math.floor((ny - 1) / stride) + 1;
+  // Decimate each axis independently. A common stride may discard nearly
+  // every transverse sample in a long duct, including valid probe locations.
+  const strideX = Math.ceil(nx / maxDisplayDim);
+  const strideY = Math.ceil(ny / maxDisplayDim);
+  const dnx = Math.floor((nx - 1) / strideX) + 1;
+  const dny = Math.floor((ny - 1) / strideY) + 1;
   const dTotal = dnx * dny;
 
   const dMask = new Uint8Array(dTotal);
   const dW = new Float64Array(dTotal);
   const dShear = new Float64Array(dTotal);
-  const dh = h * stride;
+  const dx = h * strideX, dy = h * strideY;
 
   for (let dj = 0; dj < dny; dj++) {
-    const fj = Math.min(ny - 1, dj * stride);
+    const fj = Math.min(ny - 1, dj * strideY);
     const fRow = fj * nx;
     const dRow = dj * dnx;
     for (let di = 0; di < dnx; di++) {
-      const fi = Math.min(nx - 1, di * stride);
+      const fi = Math.min(nx - 1, di * strideX);
       const fIdx = fRow + fi;
       const dIdx = dRow + di;
 
@@ -673,10 +766,10 @@ function buildDisplayField(fine: MGLevel, maxDisplayDim = 240) {
       if (fi > 0 && fi < nx - 1 && fj > 0 && fj < ny - 1) {
         if (isCutCell[fIdx]) {
           const c = cutMap.get(fIdx)!;
-          const wW = insideMask[fIdx - 1] ? u[fIdx - 1] : 0;
-          const wE = insideMask[fIdx + 1] ? u[fIdx + 1] : 0;
-          const wS = insideMask[fIdx - nx] ? u[fIdx - nx] : 0;
-          const wN = insideMask[fIdx + nx] ? u[fIdx + nx] : 0;
+          const wW = fine.cutAW[c] ? u[fIdx - 1] : 0;
+          const wE = fine.cutAE[c] ? u[fIdx + 1] : 0;
+          const wS = fine.cutAS[c] ? u[fIdx - nx] : 0;
+          const wN = fine.cutAN[c] ? u[fIdx + nx] : 0;
           const dwDx = (wE - wW) / ((cutTE[c] + cutTW[c]) * h);
           const dwDy = (wN - wS) / ((cutTN[c] + cutTS[c]) * h);
           dShear[dIdx] = Math.hypot(dwDx, dwDy);
@@ -694,11 +787,11 @@ function buildDisplayField(fine: MGLevel, maxDisplayDim = 240) {
     nx: dnx,
     ny: dny,
     minX,
-    maxX: minX + (dnx - 1) * dh,
+    maxX: minX + (dnx - 1) * dx,
     minY,
-    maxY: minY + (dny - 1) * dh,
-    dx: dh,
-    dy: dh,
+    maxY: minY + (dny - 1) * dy,
+    dx,
+    dy,
     insideMask: dMask,
     wField: dW,
     wallShearField: dShear,
@@ -708,6 +801,8 @@ function buildDisplayField(fine: MGLevel, maxDisplayDim = 240) {
 
 export interface MultigridSolveOptions {
   useRichardson?: boolean;
+  /** Increase N up to 2048 when mesh checks fail. Fixed by default for reproducibility. */
+  autoRefine?: boolean;
   onProgress?: (stage: string, pct: number) => void;
 }
 
@@ -723,97 +818,138 @@ export function solvePoiseuilleMultigrid(
   options: MultigridSolveOptions = {}
 ): SolverFieldResult {
   const tStart = performance.now();
-  const { useRichardson = false, onProgress } = options;
+  const { useRichardson = false, autoRefine = false, onProgress } = options;
+  const requestedN = Math.min(2048, Math.max(64, Math.round(fluid.meshResolution || 256)));
+  let fineRes = requestedN;
+  const annular = annulusExact(outerLoop, holes, fineRes);
+  if (!annular) validateDomain(outerLoop, holes);
+  const { areaMm2, perimeterMm, dhMm } = annular ?? computeDomainGeometry(outerLoop, holes);
+  if (!annular && !(areaMm2 >= 1e-6 && dhMm >= 1e-6 && Number.isFinite(dhMm)))
+    throw new Error('Área ou diâmetro hidráulico fora da faixa numérica.');
 
-  const geom = computeDomainGeometry(outerLoop, holes);
-  const areaMm2 = Math.max(1e-6, geom.areaMm2);
-  const perimeterMm = Math.max(1e-6, geom.perimeterMm);
-  const dhMm = Math.max(1e-6, geom.dhMm);
-  const segments = collectSegments(outerLoop, holes);
-
-  const fineRes = Math.min(2048, Math.max(64, Math.round(fluid.meshResolution || 256)));
-
+  const series = annular ? undefined : rectangleSeries(outerLoop, holes, fineRes);
+  const analytic = annular ?? series;
+  const quality: SolverQuality = {
+    status: analytic ? 'analytic' : 'review', requestedN, effectiveN: fineRes,
+    warnings: [], history: [],
+  };
   let richardson: RichardsonVerification | undefined;
   let finalPoDarcy: number;
   let finalWMean: number;
   let finalWMax: number;
   let finalIntegralW: number;
-  let fineSolution: ReturnType<typeof solveSingleGridMultigrid>;
+  let fineSolution: ReturnType<typeof solveSingleGridMultigrid> | undefined;
 
-  if (useRichardson && fineRes >= 256) {
-    const resCoarse = Math.max(64, Math.round(fineRes / 4));
-    const resMed = Math.max(128, Math.round(fineRes / 2));
-
-    onProgress?.('Calculando escoamento base...', 20);
-    const sol3 = solveSingleGridMultigrid(outerLoop, holes, segments, resCoarse, areaMm2, dhMm);
-
-    onProgress?.('Refinando campo de velocidades...', 48);
-    const sol2 = solveSingleGridMultigrid(outerLoop, holes, segments, resMed, areaMm2, dhMm);
-
-    onProgress?.(`Finalizando resolução ${fineRes}×${fineRes}...`, 78);
-    const sol1 = solveSingleGridMultigrid(outerLoop, holes, segments, fineRes, areaMm2, dhMm);
-    fineSolution = sol1;
-
-    const f3 = sol3.poDarcy;
-    const f2 = sol2.poDarcy;
-    const f1 = sol1.poDarcy;
-
-    const diff32 = f3 - f2;
-    const diff21 = f2 - f1;
-
-    const r21 = sol2.fine.h / sol1.fine.h;
-    const r32 = sol3.fine.h / sol2.fine.h;
-    // Fit f(h) = f(0) + C h^p using actual mesh spacings, not nominal resolutions.
-    let observedOrderP: number | undefined;
-    const resolved = [sol1, sol2, sol3].every(sol => sol.fine.insideCount > 0 && sol.residual <= 1e-10);
-    if (resolved && r21 > 1 && r32 > 1 && diff32 * diff21 > 0 &&
-        Math.min(Math.abs(diff21), Math.abs(diff32)) > 1e-8) {
-      const ratio = diff32 / diff21;
-      const model = (p: number) => r21 ** p * Math.expm1(p * Math.log(r32)) / Math.expm1(p * Math.log(r21));
-      let lo = 1.1, hi = 2.6;
-      if (ratio >= model(lo) && ratio <= model(hi)) {
-        for (let i = 0; i < 48; i++) {
-          const mid = (lo + hi) / 2;
-          if (model(mid) < ratio) lo = mid; else hi = mid;
-        }
-        observedOrderP = (lo + hi) / 2;
-      }
-    }
-    const denom = observedOrderP === undefined ? undefined : Math.expm1(observedOrderP * Math.log(r21));
-    const estimate = denom === undefined ? undefined : f1 + (f1 - f2) / denom;
-    const extrapolationApplied = estimate !== undefined && Number.isFinite(estimate) && estimate > 0;
-    const uncertaintyAbs = extrapolationApplied ? 1.25 * Math.abs((f1 - f2) / denom!) : undefined;
-    finalPoDarcy = extrapolationApplied ? estimate! : f1;
-    finalWMean = extrapolationApplied ? (2 * dhMm * dhMm) / finalPoDarcy : sol1.wMean;
-    finalIntegralW = extrapolationApplied ? finalWMean * areaMm2 : sol1.integralW;
-    finalWMax = extrapolationApplied ? Math.max(sol1.wMax, sol1.wMax + (sol1.wMax - sol2.wMax) / denom!) : sol1.wMax;
-    richardson = {
-      coarseRes: resCoarse, mediumRes: resMed, fineRes,
-      poCoarse: f3, poMedium: f2, poFine: f1,
-      extrapolationApplied,
-      poExtrapolated: extrapolationApplied ? estimate : undefined,
-      observedOrderP: extrapolationApplied ? observedOrderP : undefined,
-      gciFinePct: uncertaintyAbs === undefined ? undefined : (100 * uncertaintyAbs) / f1,
-      uncertaintyAbs,
-    };
+  if (analytic) {
+    onProgress?.(annular ? 'Calculando perfil radial' : 'Integrando série retangular', 75);
+    finalPoDarcy = analytic.poDarcy;
+    finalWMean = analytic.wMean;
+    finalWMax = analytic.wMax;
+    finalIntegralW = analytic.integralW;
   } else {
-    onProgress?.(`Resolvendo malha ${fineRes}×${fineRes}`, 50);
-    fineSolution = solveSingleGridMultigrid(outerLoop, holes, segments, fineRes, areaMm2, dhMm);
-    finalPoDarcy = fineSolution.poDarcy;
-    finalWMean = fineSolution.wMean;
-    finalWMax = fineSolution.wMax;
-    finalIntegralW = fineSolution.integralW;
+    const gap = minimumFluidGap(outerLoop, holes);
+    quality.gapMm = gap;
+    // A solid baffle needs longitudinal extent, not a minimum thickness.
+    const feature = Math.min(dhMm, ...holes.map(hole => {
+      const { width, height } = getBoundingBox(hole.points, []);
+      return Math.max(width, height);
+    }));
+    const segments = collectSegments(outerLoop, holes);
+    const cache = new Map<number, MeshSample>();
+    const run = (n: number) => solveSingleGridMultigrid(outerLoop, holes, segments, n, areaMm2, dhMm);
+    const enough = (h: number) => feature > 4 * h && (gap === undefined || gap >= 2 * h);
+    const summarize = (n: number, s: ReturnType<typeof run>): MeshSample => ({
+      n, h: s.fine.h, po: s.poDarcy, mean: s.wMean, peak: s.wMax, rms: s.residual,
+      resolved: s.fine.insideCount > 0 && enough(s.fine.h) && s.residual <= 1e-10 &&
+        Number.isFinite(s.poDarcy) && s.poDarcy > 0 && s.wMean > 0 && s.wMax > 0,
+    });
+    // Only scalar summaries survive refinement. Never cache full grid hierarchies.
+    const auxiliary = (n: number) => {
+      const sample = cache.get(n) ?? summarize(n, run(n));
+      cache.set(n, sample);
+      return sample;
+    };
+    let previous: number | undefined;
+    for (;;) {
+      const canRefine = autoRefine && fineRes < 2048;
+      const next = Math.min(2048, 2 * fineRes);
+      const check = useRichardson && fineRes >= 256;
+      const { h0 } = gridLayout(outerLoop, holes, fineRes);
+      if (!enough(h0)) {
+        if (canRefine) { fineRes = next; continue; }
+        const detail = gap !== undefined && gap < 2 * h0
+          ? ` A passagem de ${gap.toPrecision(4)} mm tem menos de dois passos de malha.` : '';
+        throw new Error(`Malha insuficiente para a seção ou um dos furos em N=${fineRes}.${detail} ` +
+          (fineRes === 2048 ? 'Limite de refinamento atingido.' : 'Refine a malha.'));
+      }
+      onProgress?.(`Verificando malhas para N=${fineRes}`, 20);
+      const coarse = check ? auxiliary(Math.round(fineRes / 4)) : undefined;
+      const medium = check ? auxiliary(Math.round(fineRes / 2)) : undefined;
+      onProgress?.(`Resolvendo malha N=${fineRes}`, 65);
+      const sol = run(fineRes);
+      const fine = summarize(fineRes, sol);
+      cache.set(fineRes, fine);
+      if (Number.isFinite(fine.po) && Number.isFinite(fine.rms))
+        quality.history.push({ n: fineRes, po: fine.po, rms: fine.rms });
+      if (!fine.resolved) {
+        if (canRefine) { fineRes = next; continue; }
+        if (!sol.fine.insideCount) throw new Error('Malha insuficiente. Nenhum nó interno.');
+        throw new Error('O solucionador não convergiu. Verifique os contornos e a malha.');
+      }
+
+      const cells = gap === undefined ? undefined : gap / fine.h;
+      const narrow = cells !== undefined && cells < 6;
+      const comparison = !narrow && coarse && medium ? verifyMeshes(coarse, medium, fine) : undefined;
+      richardson = comparison?.verification;
+      finalPoDarcy = richardson?.poExtrapolated ?? fine.po;
+      const change = medium?.resolved ? 100 * Math.abs(medium.po - fine.po) / fine.po : undefined;
+      const peakChange = medium?.resolved
+        ? 100 * Math.abs((medium.peak / medium.mean) / (fine.peak / fine.mean) - 1) : undefined;
+      const indicator = comparison && Math.max(comparison.indicator,
+        previous === undefined ? 0 : 125 * Math.abs(previous - finalPoDarcy) / finalPoDarcy);
+      const uncertain = indicator === undefined || indicator > 0.1 ||
+        peakChange === undefined || peakChange > 0.5;
+      const noFit = !richardson?.extrapolationApplied;
+      // Require one additional check even for a small, non-monotone sequence.
+      if (canRefine && (narrow || (useRichardson && (uncertain || (noFit && previous === undefined))))) {
+        previous = finalPoDarcy;
+        fineRes = next;
+        continue;
+      }
+      quality.effectiveN = fineRes;
+      quality.hMm = fine.h;
+      quality.gapCells = cells;
+      quality.estimatedErrorPct = indicator;
+      quality.lastChangePct = change;
+      if (narrow) quality.warnings.push('Passagem com menos de seis passos de malha. Verifique a resolução local.');
+      if (!check) quality.warnings.push('Sem verificação em três malhas.');
+      else if (!comparison && !narrow) quality.warnings.push('Malhas auxiliares insuficientes para verificar a convergência.');
+      else if (comparison && noFit) quality.warnings.push('Ordem não confirmada. Mantido o valor da malha fina, sem GCI.');
+      if (indicator !== undefined && indicator > 0.1) quality.warnings.push('Indicador de variação de Po acima de 0,1%.');
+      if (peakChange !== undefined && peakChange > 0.5) quality.warnings.push('Velocidade máxima variou mais de 0,5%.');
+      if (!quality.warnings.length) quality.status = 'estimated';
+      else if (autoRefine && fineRes === 2048) quality.warnings.push('Limite de refinamento atingido.');
+      fineSolution = sol;
+      finalWMean = noFit ? fine.mean : 2 * dhMm * dhMm / finalPoDarcy;
+      finalIntegralW = noFit ? sol.integralW : finalWMean * areaMm2;
+      // The fitted order is for the integral, not the pointwise maximum.
+      finalWMax = fine.peak;
+      break;
+    }
   }
+  if (!(finalIntegralW > 0) || !Number.isFinite(finalIntegralW) ||
+      !(finalPoDarcy > 0) || !(finalWMax > 0) || !Number.isFinite(finalPoDarcy) || !Number.isFinite(finalWMax))
+    throw new Error('O solucionador não convergiu. Verifique os contornos e a malha.');
 
   onProgress?.('Gerando campo de velocidades', 95);
-  const display = buildDisplayField(fineSolution.fine, 240);
+  const display = analytic?.display ?? buildDisplayField(fineSolution!.fine, 240);
 
   const poDarcy = finalPoDarcy;
   const poFanning = poDarcy / 4;
   const shapeFactorVsCircle = poDarcy / 64.0;
-  const velocityRatio = finalWMax / Math.max(1e-14, finalWMean);
+  const velocityRatio = finalWMax / finalWMean;
   const saintVenantEff = Math.min(100, ((8 * Math.PI * finalIntegralW) / (areaMm2 * areaMm2)) * 100);
-  const intrinsicResistanceM4 = 1e12 / Math.max(1e-12, finalIntegralW);
+  const intrinsicResistanceM4 = 1e12 / finalIntegralW;
 
   // Dimensional hydraulics
   const areaM2 = areaMm2 * 1e-6;
@@ -840,7 +976,7 @@ export function solvePoiseuilleMultigrid(
   const regime: 'laminar' | 'transition' | 'turbulent' =
     reynolds < 2300 ? 'laminar' : reynolds <= 4000 ? 'transition' : 'turbulent';
 
-  const darcyFrictionFactor = reynolds > 1e-12 ? poDarcy / reynolds : 0;
+  const darcyFrictionFactor = reynolds > 0 ? poDarcy / reynolds : 0;
   const dpPerMeterPa = (poDarcy * mu * meanVelocityMS) / (2 * dhM * dhM);
   const totalDpPa = dpPerMeterPa * lengthM;
   const headLossM = totalDpPa / (rho * 9.80665);
@@ -880,17 +1016,27 @@ export function solvePoiseuilleMultigrid(
     pumpingPowerW,
     analyticalRefPo,
     analyticalErrorPct,
-    iterations: fineSolution.vCycles,
-    residual: fineSolution.residual,
+    iterations: fineSolution?.vCycles ?? 0,
+    residual: fineSolution?.residual ?? null,
+    seriesTerms: series?.terms,
+    seriesRelativeTail: series?.truncation,
     solveTimeMs,
-    solverMethod: richardson?.extrapolationApplied
-      ? `Multigrid FMG/V-Cycle + Richardson (${fineRes}×${fineRes})`
-      : `Multigrid FMG/V-Cycle (${fineRes}×${fineRes})`,
-    activeGridNodes: fineSolution.fine.insideCount,
+    quality,
+    annulus: annular ? holes[0].concentric : undefined,
+    solverMethod: annular
+      ? 'Anel concêntrico analítico'
+      : series
+      ? 'Série de Fourier retangular'
+      : richardson?.extrapolationApplied
+      ? `Multigrid FMG/V-Cycle + Richardson (N=${fineRes})`
+      : `Multigrid FMG/V-Cycle (N=${fineRes})`,
+    activeGridNodes: fineSolution?.fine.insideCount,
+    blockedGridEdges: fineSolution?.fine.hiddenEdges,
     richardson,
   };
 
   return {
+    samplingDomain: { outerLoop, holes },
     nx: display.nx,
     ny: display.ny,
     minX: display.minX,

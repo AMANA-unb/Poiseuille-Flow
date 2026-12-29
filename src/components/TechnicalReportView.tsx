@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 import { Download, FileJson, ImageDown, Printer } from 'lucide-react';
+import { AnalyticalProfile } from './AnalyticalProfile';
+import { QualityNotice, metricLabel, regimeNote } from './QualityNotice';
 import { getBoundingBox } from '../engine/geometry';
 import type {
   ComparisonItem,
@@ -43,15 +45,16 @@ function CrossSectionBlueprintSvg({
   const geom = useMemo(() => {
     const W = 380;
     const H = 260;
-    const padX = 56;
+    const padLeft = 32;
+    const padRight = 116; // Height dimension and unit
     const padTop = 30;
     const padBottom = 44;
-    const plotW = W - padX * 2;
+    const plotW = W - padLeft - padRight;
     const plotH = H - padTop - padBottom;
 
     const bbox = getBoundingBox(outerLoop, holes);
     const scale = Math.min(plotW / Math.max(1e-3, bbox.width), plotH / Math.max(1e-3, bbox.height));
-    const cxPx = W * 0.5;
+    const cxPx = padLeft + plotW * 0.5;
     const cyPx = padTop + plotH * 0.5;
 
     const toSvg = (p: Point2D) => ({
@@ -63,7 +66,7 @@ function CrossSectionBlueprintSvg({
       pts
         .map((p, idx) => {
           const sp = toSvg(p);
-          return `${idx === 0 ? 'M' : 'L'} ${sp.x.toFixed(2)} ${sp.y.toFixed(2)}`;
+          return `${idx === 0 ? 'M' : 'L'} ${sp.x.toFixed(6)} ${sp.y.toFixed(6)}`;
         })
         .join(' ') + ' Z';
 
@@ -152,7 +155,7 @@ function CrossSectionBlueprintSvg({
         fontSize="10.5"
         fontFamily="JetBrains Mono, monospace"
       >
-        L = {formatNumber(geom.bbox.width, 2)} mm
+        L = {metricLabel(geom.bbox.width, 2)} mm
       </text>
 
       {/* Height dimension line (right) */}
@@ -169,7 +172,7 @@ function CrossSectionBlueprintSvg({
         fontSize="10"
         fontFamily="JetBrains Mono, monospace"
       >
-        H = {formatNumber(geom.bbox.height, 2)} mm
+        H = {metricLabel(geom.bbox.height, 2)} mm
       </text>
 
       {/* Compact Dh callout in top-left corner */}
@@ -180,7 +183,7 @@ function CrossSectionBlueprintSvg({
         fontSize="10"
         fontFamily="JetBrains Mono, monospace"
       >
-        Dh = {formatNumber(dhMm, 3)} mm{holes.length > 0 ? ` · ${holes.length} núcleo(s)` : ''}
+        Dh = {metricLabel(dhMm, 3)} mm{holes.length > 0 ? ` · ${holes.length} núcleo(s)` : ''}
       </text>
     </svg>
   );
@@ -207,7 +210,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
     minute: '2-digit',
   });
 
-  const uncertaintyAbs = metrics.richardson?.uncertaintyAbs;
+  const hasProfile = Boolean(metrics.seriesTerms || metrics.annulus);
 
   const regimeLabel =
     metrics.regime === 'laminar'
@@ -252,7 +255,30 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 print:space-y-0">
+      <style>{`
+        @media print {
+          div:has(> main .duct-sheet) { background: white !important; }
+          main:has(.duct-sheet) { padding: 0 !important; margin: 0 !important; }
+          .duct-sheet { overflow-wrap: anywhere; }
+          .duct-sheet > * { margin-block: 0 8px !important; }
+          .duct-sheet > header { padding-bottom: 7px; }
+          .duct-sheet > header > div:last-child { display: none; }
+          .duct-sheet h2 { font-size: 18px; line-height: 1.15; }
+          .duct-sheet h3 { font-size: 13px; line-height: 1.25; margin-bottom: 4px; }
+          .duct-sheet .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+          .duct-sheet .cards > div { padding: 7px; }
+          .duct-sheet .cards .text-lg { font-size: 15px; line-height: 1.2; }
+          .duct-sheet .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+          .duct-sheet .pair svg, .duct-sheet .pair img { max-height: 172px; }
+          .duct-sheet .pair .p-2, .duct-sheet .pair .py-2 { padding: 4px 7px; }
+          .duct-sheet td, .duct-sheet th { padding: 3px 6px; font-size: 11px; line-height: 1.2; }
+          .duct-sheet .analytical-profile, .duct-sheet [data-quality] { padding: 6px 9px; }
+          .duct-sheet [data-quality], .duct-sheet footer { font-size: 11px; line-height: 1.3; }
+          .duct-sheet footer { break-before: avoid; padding-top: 5px; }
+          .duct-sheet footer > * { margin: 0; }
+        }
+      `}</style>
       {/* Export Toolbar (Hidden when printing) */}
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -260,7 +286,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
             Relatório Técnico de Engenharia
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Entrega executiva em A4 com desenho da geometria, perfil de velocidades e dimensionamento de perda de carga.
+            Relatório A4 com a geometria da seção, o perfil de velocidades e a perda de carga no modelo laminar.
           </p>
         </div>
 
@@ -332,7 +358,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
       </div>
 
       {/* Printable A4 Executive Engineering Sheet */}
-      <article className="mx-auto max-w-[920px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white text-slate-900 p-8 sm:p-10 space-y-6 print:border-0 print:p-0 print:max-w-none">
+      <article className="duct-sheet mx-auto max-w-[920px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white text-slate-900 p-8 sm:p-10 space-y-6 print:border-0 print:p-0 print:max-w-none">
         {/* Official Authorship Header */}
         <header className="border-b border-slate-200 pb-4 flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
@@ -344,6 +370,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
             </h2>
             <p className="text-xs text-slate-500">
               Seção: {getShapeLabel(shapeType)} · Fluido: {fluid.name} · Emitido em {generatedAt}
+              {metrics.seriesTerms && <> · Série retangular de {metrics.seriesTerms} termos</>}
             </p>
           </div>
           <div className="text-right text-xs space-y-0.5">
@@ -353,22 +380,19 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
         </header>
 
         {studyNotes.trim() && (
-          <section className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+          <section className="text-xs text-slate-700 break-words bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
             <strong className="text-slate-900">Observações: </strong>
             {studyNotes}
           </section>
         )}
 
         {/* Executive Deliverable KPIs */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 print-break-inside-avoid">
+        <section className="cards grid grid-cols-2 sm:grid-cols-4 gap-3 print-break-inside-avoid">
           {[
             {
               label: 'Número de Poiseuille (f·Re)',
               value: formatNumber(metrics.poDarcy, 4),
-              sub:
-                uncertaintyAbs !== undefined
-                  ? `Incerteza: ± ${formatNumber(uncertaintyAbs, 4)}`
-                  : `Fanning: ${formatNumber(metrics.poFanning, 4)}`,
+              sub: `Fanning: ${formatNumber(metrics.poFanning, 4)}`,
             },
             {
               label: 'Perda de Carga (ΔP/L)',
@@ -382,8 +406,8 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
             },
             {
               label: 'Eficiência vs. Circular',
-              value: `${formatNumber(metrics.saintVenantEff, 2)}%`,
-              sub: `Dh = ${formatNumber(metrics.dhMm, 3)} mm`,
+              value: `${metricLabel(metrics.saintVenantEff, 2)}%`,
+              sub: `Dh = ${metricLabel(metrics.dhMm, 3)} mm`,
             },
           ].map((k) => (
             <div key={k.label} className="rounded-lg border border-slate-200 p-3">
@@ -396,12 +420,14 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
           ))}
         </section>
 
+        <QualityNotice metrics={metrics} print />
+
         {/* Visual Deliverables: Geometry Blueprint + Velocity Map side by side */}
         <section className="space-y-2.5 print-break-inside-avoid">
           <h3 className="text-sm font-semibold text-slate-900">
             1. Geometria Analisada e Perfil de Velocidades
           </h3>
-          <div className={`grid grid-cols-1 ${snapshotDataUrl ? 'md:grid-cols-2' : ''} gap-4`}>
+          <div className={`pair grid grid-cols-1 ${snapshotDataUrl ? 'md:grid-cols-2' : ''} gap-4`}>
             <div className="rounded-lg border border-slate-200 overflow-hidden bg-slate-50 flex flex-col">
               <div className="flex-1 flex items-center justify-center p-2">
                 <CrossSectionBlueprintSvg
@@ -433,27 +459,27 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
           </div>
         </section>
 
+        {hasProfile && <AnalyticalProfile outerLoop={outerLoop} metrics={metrics} report />}
+
+        <div className="print-break-inside-avoid space-y-2">
         {/* Deliverable Engineering Parameters */}
         <section className="space-y-2.5 print-break-inside-avoid">
           <h3 className="text-sm font-semibold text-slate-900">
             2. Resultados Geométricos e Hidráulicos
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="pair grid grid-cols-1 md:grid-cols-2 gap-4">
             <table className="w-full text-xs border border-slate-200">
               <tbody>
                 {[
-                  ['Área Transversal (A)', `${formatNumber(metrics.areaMm2, 3)} mm²`],
+                  ['Área Transversal (A)', `${metricLabel(metrics.areaMm2, 3)} mm²`],
                   ['Perímetro Molhado (P)', `${formatNumber(metrics.perimeterMm, 3)} mm`],
-                  ['Diâmetro Hidráulico (Dh)', `${formatNumber(metrics.dhMm, 3)} mm`],
+                  ['Diâmetro Hidráulico (Dh)', `${metricLabel(metrics.dhMm, 3)} mm`],
                   ['Poiseuille Darcy (f_D·Re)', formatNumber(metrics.poDarcy, 4)],
                   ['Poiseuille Fanning (f_F·Re)', formatNumber(metrics.poFanning, 4)],
-                  [
-                    'Incerteza Numérica',
-                    uncertaintyAbs !== undefined ? `± ${formatNumber(uncertaintyAbs, 4)}` : '—',
-                  ],
+                  ['Velocidade Máxima', `${formatSmart(metrics.maxVelocityMS)} m/s`],
                   ['Fator de Forma (Po/64)', formatNumber(metrics.shapeFactorVsCircle, 4)],
                   ['Razão de Velocidade (u_max/ū)', formatNumber(metrics.velocityRatio, 3)],
-                  ['Eficiência vs. Circular (mesma área)', `${formatNumber(metrics.saintVenantEff, 2)} %`],
+                  ['Eficiência vs. Circular (mesma área)', `${metricLabel(metrics.saintVenantEff, 2)} %`],
                 ].map(([label, val]) => (
                   <tr key={label} className="border-b border-slate-200 last:border-b-0">
                     <td className="py-1.5 px-3 text-slate-600 bg-slate-50/70">{label}</td>
@@ -490,6 +516,11 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
           </div>
         </section>
 
+        <footer className="border-t border-slate-200 pt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>{regimeNote(metrics.regime)}</span>
+        </footer>
+        </div>
+
         {/* Optional Comparative Table */}
         {comparisonItems.length > 0 && (
           <section className="space-y-2 print-break-inside-avoid">
@@ -520,7 +551,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
                       {formatSmart(item.metrics.dpPerMeterPa)}
                     </td>
                     <td className="py-1.5 px-2 text-right font-mono tabular-nums">
-                      {formatNumber(item.metrics.saintVenantEff, 2)}
+                      {metricLabel(item.metrics.saintVenantEff, 2)}
                     </td>
                   </tr>
                 ))}
@@ -529,10 +560,7 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
           </section>
         )}
 
-        <footer className="border-t border-slate-200 pt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-          <span>Poiseuille Studio — Relatório Técnico de Seção Transversal</span>
-          <span>Regime laminar plenamente desenvolvido · Escoamento incompressível</span>
-        </footer>
+
       </article>
     </div>
   );

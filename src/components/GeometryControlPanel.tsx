@@ -120,6 +120,20 @@ function ShapeMiniIcon({ shape }: { shape: ParametricShapeType }) {
   }
 }
 
+// Annular entries are edited to 1 nm (10⁻⁶ mm). Keep finite, strictly
+// positive clearances even after converting from the range input.
+const annularStep = 0.000001;
+const maxInner = (diameter: number) => Math.floor(diameter * 999990) / 1e6;
+const maxOffset = (outer: number, inner: number) =>
+  Math.max(0, Math.floor((outer - inner) * 499995) / 1e6);
+
+export function normalizeAnnulus(p: ParametricParams): ParametricParams {
+  const diameterMm = Math.max(8, Math.min(100, p.diameterMm));
+  const innerDiameterMm = Math.max(annularStep, Math.min(maxInner(diameterMm), p.innerDiameterMm));
+  const eccentricityMm = Math.max(0, Math.min(maxOffset(diameterMm, innerDiameterMm), p.eccentricityMm));
+  return { ...p, diameterMm, innerDiameterMm, eccentricityMm };
+}
+
 function ParamSlider({
   label,
   unit,
@@ -128,6 +142,7 @@ function ParamSlider({
   max,
   step,
   onChange,
+  allowSubmillimetre = false,
 }: {
   label: string;
   unit: string;
@@ -135,8 +150,11 @@ function ParamSlider({
   min: number;
   max: number;
   step: number;
+  allowSubmillimetre?: boolean;
   onChange: (v: number) => void;
 }) {
+  // Keep the intermediate "0" while a submillimetre value is being typed.
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -144,23 +162,35 @@ function ParamSlider({
         <div className="flex items-center gap-1">
           <input
             type="number"
-            value={Number(value.toFixed(step < 0.1 ? 3 : 2))}
+            value={draft ?? Number(value.toFixed(step <= annularStep ? 6 : step < 0.1 ? 3 : 2))}
+            onBlur={(e) => {
+              if (draft !== null && e.target.value !== '' && !e.target.validity.valid) {
+                onChange(Math.min(max, Math.max(min, Number(e.target.value))));
+              }
+              setDraft(null);
+            }}
             min={min}
             max={max}
             step={step}
             onChange={(e) => {
               const parsed = parseFloat(e.target.value);
+              if (allowSubmillimetre) {
+                setDraft(e.target.value);
+                if (!Number.isFinite(parsed) || parsed < min || parsed > max) return;
+              }
               if (Number.isFinite(parsed)) {
                 onChange(Math.min(max, Math.max(min, parsed)));
               }
             }}
-            className="w-18 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600 dark:focus:ring-cyan-500"
+            aria-label={label}
+            className="w-24 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-600 dark:focus:ring-cyan-500"
           />
           <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 w-8">{unit}</span>
         </div>
       </div>
       <input
         type="range"
+        aria-label={label + ' · ajuste'}
         min={min}
         max={max}
         step={step}
@@ -203,14 +233,10 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
 
   const updateParam = <K extends keyof ParametricParams>(key: K, value: ParametricParams[K]) => {
     const next = { ...params, [key]: value };
-    if (key === 'diameterMm' && next.innerDiameterMm >= next.diameterMm * 0.88) {
-      next.innerDiameterMm = Math.max(1, Number((next.diameterMm * 0.6).toFixed(1)));
+    if (parametricShape === 'rectangle' && (key === 'widthMm' || key === 'heightMm')) {
+      next.cornerRadiusMm = Math.min(next.cornerRadiusMm, Math.floor(Math.min(next.widthMm, next.heightMm) * 0.45));
     }
-    const maxEcc = Math.max(0, (next.diameterMm - next.innerDiameterMm) * 0.42);
-    if (next.eccentricityMm > maxEcc) {
-      next.eccentricityMm = Number(maxEcc.toFixed(1));
-    }
-    onParamsChange(next);
+    onParamsChange(parametricShape === 'annulus' ? normalizeAnnulus(next) : next);
   };
 
   const handleSvgFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -315,21 +341,23 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
               {parametricShape === 'rectangle' && (
                 <>
                   <ParamSlider
+                    allowSubmillimetre
                     label="Largura (a)"
                     unit="mm"
                     value={params.widthMm}
-                    min={2}
+                    min={0.01}
                     max={100}
-                    step={0.5}
+                    step={0.01}
                     onChange={(v) => updateParam('widthMm', v)}
                   />
                   <ParamSlider
+                    allowSubmillimetre
                     label="Altura (b)"
                     unit="mm"
                     value={params.heightMm}
-                    min={2}
+                    min={0.01}
                     max={100}
-                    step={0.5}
+                    step={0.01}
                     onChange={(v) => updateParam('heightMm', v)}
                   />
                   <ParamSlider
@@ -394,7 +422,7 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
                     }
                     className="text-xs font-medium text-blue-700 dark:text-cyan-400 hover:underline"
                   >
-                    Ajustar para triângulo equilátero exato
+                    Ajustar para triângulo equilátero
                   </button>
                 </>
               )}
@@ -469,9 +497,10 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
                     label="Diâmetro Interno (Di)"
                     unit="mm"
                     value={params.innerDiameterMm}
-                    min={2}
-                    max={Math.max(3, Math.floor(params.diameterMm * 0.85))}
-                    step={0.5}
+                    min={annularStep}
+                    max={maxInner(params.diameterMm)}
+                    step={annularStep}
+                    allowSubmillimetre
                     onChange={(v) => updateParam('innerDiameterMm', v)}
                   />
                   <ParamSlider
@@ -479,10 +508,16 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
                     unit="mm"
                     value={params.eccentricityMm}
                     min={0}
-                    max={Math.max(0, Number(((params.diameterMm - params.innerDiameterMm) * 0.42).toFixed(1)))}
-                    step={0.2}
+                    max={maxOffset(params.diameterMm, params.innerDiameterMm)}
+                    step={annularStep}
+                    allowSubmillimetre
                     onChange={(v) => updateParam('eccentricityMm', v)}
                   />
+                  <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                    Di/Do = {(params.innerDiameterMm / params.diameterMm).toLocaleString('pt-BR', { maximumSignificantDigits: 8 })}
+                    {' · '}Folga mínima = {((params.diameterMm - params.innerDiameterMm) / 2 - params.eccentricityMm)
+                      .toLocaleString('pt-BR', { maximumFractionDigits: 9 })} mm
+                  </p>
                 </>
               )}
 
@@ -693,7 +728,8 @@ export const GeometryControlPanel: React.FC<GeometryControlPanelProps> = ({
               value={svgTargetWidthMm}
               min={4}
               max={200}
-              step={1}
+              step={0.001}
+              allowSubmillimetre
               onChange={(v) => {
                 onSvgTargetWidthChange(v);
                 if (svgInputText.trim()) {

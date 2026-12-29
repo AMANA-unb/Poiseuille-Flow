@@ -56,6 +56,12 @@ export function triggerFileDownload(filename: string, content: string, mimeType:
   URL.revokeObjectURL(url);
 }
 
+// Preserve small non-zero values (e.g. efficiency in a very thin annulus).
+function decimal(value: number, digits: number) {
+  return value !== 0 && Math.abs(value) < 10 ** -digits
+    ? value.toExponential(5) : value.toFixed(digits);
+}
+
 export function exportStudyCsv(
   title: string,
   shapeType: ShapeType,
@@ -66,32 +72,48 @@ export function exportStudyCsv(
     ['Software', 'Poiseuille Studio', ''],
     ['Estudo', title, ''],
     ['Tipo de Seção', getShapeLabel(shapeType), ''],
-    ['Área Transversal (A)', metrics.areaMm2.toFixed(4), 'mm²'],
-    ['Perímetro Molhado (P)', metrics.perimeterMm.toFixed(4), 'mm'],
-    ['Diâmetro Hidráulico (Dh)', metrics.dhMm.toFixed(4), 'mm'],
-    ['Número de Poiseuille Darcy (Po = f_D·Re)', metrics.poDarcy.toFixed(4), 'adimensional'],
-    ['Número de Poiseuille Fanning (f_F·Re)', metrics.poFanning.toFixed(4), 'adimensional'],
-    ['Fator de Forma vs. Circular (Po/64)', metrics.shapeFactorVsCircle.toFixed(4), 'adimensional'],
-    ['Razão de Velocidade (u_max / u_média)', metrics.velocityRatio.toFixed(4), 'adimensional'],
-    ['Eficiência de Saint-Venant (mesma área)', metrics.saintVenantEff.toFixed(2), '%'],
+    ['Área Transversal (A)', decimal(metrics.areaMm2, 4), 'mm²'],
+    ['Perímetro Molhado (P)', decimal(metrics.perimeterMm, 4), 'mm'],
+    ['Diâmetro Hidráulico (Dh)', decimal(metrics.dhMm, 4), 'mm'],
+    ['Número de Poiseuille Darcy (Po = f_D·Re)', decimal(metrics.poDarcy, 4), 'adimensional'],
+    ['Número de Poiseuille Fanning (f_F·Re)', decimal(metrics.poFanning, 4), 'adimensional'],
+    ['Fator de Forma vs. Circular (Po/64)', decimal(metrics.shapeFactorVsCircle, 4), 'adimensional'],
+    ['Razão de Velocidade (u_max / u_média)', decimal(metrics.velocityRatio, 4), 'adimensional'],
+    ['Eficiência de Saint-Venant (mesma área)', decimal(metrics.saintVenantEff, 2), '%'],
     ['Resistência Hidráulica Intrínseca (Rh*)', metrics.intrinsicResistanceM4.toExponential(4), 'm^-4'],
     ['Fluido', fluid.name, ''],
     ['Viscosidade Dinâmica (μ)', fluid.viscosityPaS.toExponential(4), 'Pa·s'],
     ['Massa Específica (ρ)', fluid.densityKgM3.toFixed(2), 'kg/m³'],
     ['Comprimento do Duto (L)', fluid.lengthM.toFixed(3), 'm'],
-    ['Vazão Volumétrica (Q)', metrics.flowRateLMin.toFixed(5), 'L/min'],
-    ['Velocidade Média (ū)', metrics.meanVelocityMS.toFixed(5), 'm/s'],
-    ['Velocidade Máxima (u_max)', metrics.maxVelocityMS.toFixed(5), 'm/s'],
-    ['Número de Reynolds (Re)', metrics.reynolds.toFixed(2), 'adimensional'],
+    ['Vazão Volumétrica (Q)', decimal(metrics.flowRateLMin, 5), 'L/min'],
+    ['Velocidade Média (ū)', decimal(metrics.meanVelocityMS, 5), 'm/s'],
+    ['Velocidade Máxima (u_max)', decimal(metrics.maxVelocityMS, 5), 'm/s'],
+    ['Número de Reynolds (Re)', decimal(metrics.reynolds, 2), 'adimensional'],
     ['Fator de Atrito de Darcy (f_D)', metrics.darcyFrictionFactor.toExponential(4), 'adimensional'],
-    ['Gradiente de Pressão (ΔP/L)', metrics.dpPerMeterPa.toFixed(4), 'Pa/m'],
-    ['Queda de Pressão Total (ΔP)', metrics.totalDpPa.toFixed(4), 'Pa'],
-    ['Perda de Carga Manométrica (hf)', metrics.headLossM.toFixed(6), 'm.c.f.'],
-    ['Tensão Média na Parede (τ_w médio)', metrics.wallShearAvgPa.toFixed(5), 'Pa'],
-    ['Tensão Máxima na Parede (τ_w máx)', metrics.wallShearMaxPa.toFixed(5), 'Pa'],
+    ['Gradiente de Pressão (ΔP/L)', decimal(metrics.dpPerMeterPa, 4), 'Pa/m'],
+    ['Queda de Pressão Total (ΔP)', decimal(metrics.totalDpPa, 4), 'Pa'],
+    ['Perda de Carga Manométrica (hf)', decimal(metrics.headLossM, 6), 'm.c.f.'],
+    ['Tensão Média na Parede (τ_w médio)', decimal(metrics.wallShearAvgPa, 5), 'Pa'],
+    ['Tensão Máxima na Parede (τ_w máx)', decimal(metrics.wallShearMaxPa, 5), 'Pa'],
     ['Potência Hidráulica Dissipada (W_f)', metrics.pumpingPowerW.toExponential(4), 'W'],
   ];
 
+  const q = metrics.quality;
+  if (q) {
+    rows.push(['Método', metrics.solverMethod ?? '', ''], ['Estado numérico', q.status, '']);
+    if (q.status !== 'analytic') {
+      rows.push(['N solicitado', String(q.requestedN), ''], ['N efetivo', String(q.effectiveN), '']);
+      if (q.hMm !== undefined) rows.push(['Passo efetivo', String(q.hMm), 'mm']);
+      if (q.gapMm !== undefined) rows.push(['Passagem detectada', String(q.gapMm), 'mm']);
+      if (q.gapCells !== undefined) rows.push(['Resolução da passagem', String(q.gapCells), 'passos']);
+      if (q.estimatedErrorPct !== undefined) rows.push(['Indicador de malha para Po', String(q.estimatedErrorPct), '%']);
+      const r = metrics.richardson;
+      if (r?.gciFinePct !== undefined) {
+        rows.push(['Po da malha fina', String(r.poFine), ''], ['GCI da malha fina', String(r.gciFinePct), '%']);
+      }
+    }
+    for (const message of q.warnings) rows.push(['Aviso', message, '']);
+  }
   const csv =
     '\uFEFF' +
     ['Parâmetro;Valor;Unidade', ...rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(';'))].join(
@@ -120,16 +142,16 @@ export function exportComparisonCsv(items: ComparisonItem[]) {
     [
       item.label,
       getShapeLabel(item.shapeType),
-      item.metrics.areaMm2.toFixed(3),
-      item.metrics.perimeterMm.toFixed(3),
-      item.metrics.dhMm.toFixed(3),
-      item.metrics.poDarcy.toFixed(3),
-      item.metrics.poFanning.toFixed(3),
-      item.metrics.velocityRatio.toFixed(3),
-      item.metrics.saintVenantEff.toFixed(2),
-      item.metrics.reynolds.toFixed(1),
-      item.metrics.dpPerMeterPa.toFixed(4),
-      item.metrics.headLossM.toFixed(6),
+      decimal(item.metrics.areaMm2, 3),
+      decimal(item.metrics.perimeterMm, 3),
+      decimal(item.metrics.dhMm, 3),
+      decimal(item.metrics.poDarcy, 3),
+      decimal(item.metrics.poFanning, 3),
+      decimal(item.metrics.velocityRatio, 3),
+      decimal(item.metrics.saintVenantEff, 2),
+      decimal(item.metrics.reynolds, 1),
+      decimal(item.metrics.dpPerMeterPa, 4),
+      decimal(item.metrics.headLossM, 6),
     ]
       .map((c) => `"${String(c).replace(/"/g, '""')}"`)
       .join(';')

@@ -6,6 +6,7 @@ export interface Point2D {
 export interface HoleLoop {
   id: string;
   points: Point2D[];
+  concentric?: { outerRadius: number; innerRadius: number };
 }
 
 export type InputMode = 'parametric' | 'freehand' | 'svg';
@@ -46,7 +47,7 @@ export interface FluidConfig {
   flowInputMode: 'flowRate' | 'velocity';
   flowRateLMin: number; // L/min
   meanVelocityMS: number; // m/s
-  meshResolution: number; // 80 | 120 | 160
+  meshResolution: number; // Nominal starting resolution, automatic mode may refine it
 }
 
 export interface RichardsonVerification {
@@ -63,7 +64,22 @@ export interface RichardsonVerification {
   extrapolationApplied: boolean;
 }
 
+export interface SolverQuality {
+  status: 'analytic' | 'estimated' | 'review';
+  requestedN: number;
+  effectiveN: number;
+  hMm?: number;
+  gapMm?: number;
+  gapCells?: number;
+  estimatedErrorPct?: number;
+  lastChangePct?: number;
+  warnings: string[];
+  history: { n: number; po: number; rms: number }[];
+}
+
 export interface SolverMetrics {
+  annulus?: { outerRadius: number; innerRadius: number };
+  quality?: SolverQuality;
   areaMm2: number;
   perimeterMm: number;
   dhMm: number;
@@ -88,14 +104,18 @@ export interface SolverMetrics {
   analyticalRefPo?: number; // Theoretical reference if available
   analyticalErrorPct?: number;
   iterations: number;
-  residual: number;
+  residual: number | null; // RMS of the discrete PDE, absent for the analytical series
+  seriesTerms?: number;
+  seriesRelativeTail?: number; // relative truncation bound of mean w and Po, not a GCI
   solveTimeMs: number;
   solverMethod?: string;
   activeGridNodes?: number;
+  blockedGridEdges?: number;
   richardson?: RichardsonVerification;
 }
 
 export interface SolverFieldResult {
+  samplingDomain?: { outerLoop: Point2D[]; holes: HoleLoop[] };
   nx: number;
   ny: number;
   minX: number;

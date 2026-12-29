@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ComparatorView } from './components/ComparatorView';
 import { FlowViewportCanvas, type FlowViewportHandle } from './components/FlowViewportCanvas';
-import { GeometryControlPanel, type CadTool } from './components/GeometryControlPanel';
+import { GeometryControlPanel, normalizeAnnulus, type CadTool } from './components/GeometryControlPanel';
 import { LibraryView } from './components/LibraryView';
 import { MetricsDashboard } from './components/MetricsDashboard';
 import { TechnicalReportView } from './components/TechnicalReportView';
@@ -84,7 +84,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('simulator');
 
   // Study Metadata
-  const [studyTitle, setStudyTitle] = useState<string>('Duto Circular D = 20 mm');
+  const [studyTitle, setStudyTitle] = useState<string>('Seção Circular');
   const [studyNotes, setStudyNotes] = useState<string>('');
 
   // Geometry State
@@ -221,11 +221,25 @@ export default function App() {
     };
   }, [inputMode, parametricShape, params, svgOuterLoop, svgHoles, customOuterLoop, customHoles]);
 
+  const [solveError, setSolveError] = useState<string | null>(null);
+  const failSolve = useCallback((reason: unknown) => {
+    setSolverResult(null);
+    setReportSnapshotUrl(null);
+    setSolvingState({ active: false, stage: '', pct: 0 });
+    setSolveError(reason instanceof Error ? reason.message : 'Não foi possível calcular esta seção.');
+  }, []);
+
   // Initialize persistent Web Worker for non-blocking Multigrid + Richardson solves
   useEffect(() => {
-    const worker = new Worker(new URL('./engine/solver.worker.ts', import.meta.url), {
-      type: 'module',
-    });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./engine/solver.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      // The request timer also supports a synchronous solve without a worker.
+      return;
+    }
     workerRef.current = worker;
 
     worker.onmessage = (event: MessageEvent<SolverWorkerResponse>) => {
@@ -238,29 +252,31 @@ export default function App() {
         setSolverResult(msg.result);
         setSolvingState({ active: false, stage: '', pct: 100 });
       } else if (msg.type === 'error') {
-        setSolvingState({ active: false, stage: '', pct: 0 });
-        showToast(msg.message);
+        failSolve(new Error(msg.message));
       }
     };
 
     worker.onerror = () => {
-      setSolvingState({ active: false, stage: '', pct: 0 });
+      worker.terminate();
+      workerRef.current = null;
+      failSolve(new Error('Falha no worker. Altere um parâmetro para recalcular localmente.'));
     };
 
     return () => {
       worker.terminate();
       workerRef.current = null;
     };
-  }, [showToast]);
+  }, [failSolve]);
 
-  // Dispatch Multigrid solve asynchronously to Web Worker with light debounce for slider fluidity
-  useEffect(() => {
-    if (activeGeometry.outerLoop.length < 3) {
-      setSolverResult(null);
-      return;
-    }
-
+  // Invalidate old results before painting changed inputs, even during debounce.
+  React.useLayoutEffect(() => {
     const reqId = ++requestIdRef.current;
+    setSolveError(null);
+    setSolverResult(null);
+    setReportSnapshotUrl(null);
+    setSolvingState({ active: false, stage: '', pct: 0 });
+    if (activeGeometry.outerLoop.length < 3) return;
+
     const delayMs = fluid.meshResolution >= 1024 ? 140 : 40;
 
     const timer = window.setTimeout(() => {
@@ -278,28 +294,42 @@ export default function App() {
           fluid,
           analyticalRefPo: activeGeometry.analyticalRefPo,
           useRichardson,
+          autoRefine: true,
         };
         worker.postMessage(payload);
       } else {
-        const res = solvePoiseuilleMultigrid(
-          activeGeometry.outerLoop,
-          activeGeometry.holes,
-          fluid,
-          activeGeometry.analyticalRefPo,
-          { useRichardson }
-        );
-        if (reqId === requestIdRef.current) {
-          setSolverResult(res);
-          setSolvingState({ active: false, stage: '', pct: 100 });
+        try {
+          const res = solvePoiseuilleMultigrid(
+            activeGeometry.outerLoop,
+            activeGeometry.holes,
+            fluid,
+            activeGeometry.analyticalRefPo,
+            { useRichardson, autoRefine: true }
+          );
+          if (reqId === requestIdRef.current) {
+            setSolverResult(res);
+            setSolvingState({ active: false, stage: '', pct: 100 });
+          }
+        } catch (err) {
+          if (reqId === requestIdRef.current) failSolve(err);
         }
       }
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [activeGeometry, fluid, useRichardson]);
+  }, [activeGeometry, fluid, useRichardson, failSolve]);
 
   // Update default study title cleanly when changing parametric preset
   const handleSelectParametricShape = (shape: ParametricShapeType) => {
+    // The shared controls have different bounds outside rectangle mode.
+    if (['ellipse', 'trapezoid', 'triangle', 'stadium'].includes(shape)) {
+      setParams(p => ({
+        ...p,
+        widthMm: Math.max(shape === 'stadium' ? 6 : 4, Math.min(100, p.widthMm)),
+        heightMm: Math.max(4, Math.min(shape === 'stadium' ? 80 : 100, p.heightMm)),
+      }));
+    }
+    if (shape === 'annulus') setParams(normalizeAnnulus);
     setParametricShape(shape);
     setStudyTitle(`Seção ${getShapeLabel(shape)}`);
   };
@@ -326,8 +356,11 @@ export default function App() {
       setSvgOuterLoop(parsed.outerLoop);
       setSvgHoles(parsed.holes);
       setSvgError(null);
-      showToast('Contorno SVG importado e calculado.');
+      showToast('Contorno SVG importado. Aguardando cálculo.');
     } catch (err) {
+      setSvgOuterLoop([]);
+      setSvgHoles([]);
+      setToastMsg(null);
       setSvgError(err instanceof Error ? err.message : 'Erro ao interpretar arquivo SVG.');
     }
   };
@@ -392,48 +425,59 @@ export default function App() {
 
   // Seed classic textbook benchmarks into Comparator using current fluid
   const handleSeedBenchmarks = () => {
-    const specs: { label: string; shape: ParametricShapeType; overrides: Partial<ParametricParams> }[] = [
-      { label: 'Circular (D = 20 mm)', shape: 'circle', overrides: { diameterMm: 20 } },
-      { label: 'Quadrada (17,7 × 17,7 mm · mesma área)', shape: 'rectangle', overrides: { widthMm: 17.72, heightMm: 17.72, cornerRadiusMm: 0 } },
-      { label: 'Retangular 4:1 (35,4 × 8,9 mm)', shape: 'rectangle', overrides: { widthMm: 35.45, heightMm: 8.86, cornerRadiusMm: 0 } },
-      { label: 'Triângulo Equilátero (mesma área)', shape: 'triangle', overrides: { widthMm: 26.94, heightMm: 23.33 } },
-      { label: 'Anular Concêntrico (Do=24, Di=13,3 mm)', shape: 'annulus', overrides: { diameterMm: 24, innerDiameterMm: 13.27, eccentricityMm: 0 } },
-    ];
+    try {
+      const specs: { label: string; shape: ParametricShapeType; overrides: Partial<ParametricParams> }[] = [
+        { label: 'Circular (D = 20 mm)', shape: 'circle', overrides: { diameterMm: 20 } },
+        { label: 'Quadrada (17,7 × 17,7 mm · mesma área)', shape: 'rectangle', overrides: { widthMm: 17.72, heightMm: 17.72, cornerRadiusMm: 0 } },
+        { label: 'Retangular 4:1 (35,4 × 8,9 mm)', shape: 'rectangle', overrides: { widthMm: 35.45, heightMm: 8.86, cornerRadiusMm: 0 } },
+        { label: 'Triângulo Equilátero (mesma área)', shape: 'triangle', overrides: { widthMm: 26.94, heightMm: 23.33 } },
+        { label: 'Anular Concêntrico (Do=24, Di=13,3 mm)', shape: 'annulus', overrides: { diameterMm: 24, innerDiameterMm: 13.27, eccentricityMm: 0 } },
+      ];
 
-    const benchItems: ComparisonItem[] = specs.map((spec, idx) => {
-      const p = { ...DEFAULT_PARAMETRIC_PARAMS, ...spec.overrides };
-      const geom = generateParametricGeometry(spec.shape, p);
-      const ref = getAnalyticalPoiseuilleRef(spec.shape, p);
-      const solved = solvePoiseuilleMultigrid(
-        geom.outerLoop,
-        geom.holes,
-        { ...fluid, meshResolution: 256 },
-        ref,
-        { useRichardson: true }
-      );
-      return {
-        id: `bench_${Date.now()}_${idx}`,
-        label: spec.label,
-        shapeType: spec.shape,
-        inputMode: 'parametric',
-        outerLoop: geom.outerLoop,
-        holes: geom.holes,
-        fluid: { ...fluid },
-        metrics: solved.metrics,
-        addedAtMs: Date.now() + idx,
-      };
-    });
+      const benchItems: ComparisonItem[] = specs.map((spec, idx) => {
+        const p = { ...DEFAULT_PARAMETRIC_PARAMS, ...spec.overrides };
+        const geom = generateParametricGeometry(spec.shape, p);
+        const ref = getAnalyticalPoiseuilleRef(spec.shape, p);
+        const solved = solvePoiseuilleMultigrid(
+          geom.outerLoop,
+          geom.holes,
+          { ...fluid, meshResolution: 256 },
+          ref,
+          { useRichardson: true, autoRefine: true }
+        );
+        return {
+          id: `bench_${Date.now()}_${idx}`,
+          label: spec.label,
+          shapeType: spec.shape,
+          inputMode: 'parametric',
+          outerLoop: geom.outerLoop,
+          holes: geom.holes,
+          fluid: { ...fluid },
+          metrics: solved.metrics,
+          addedAtMs: Date.now() + idx,
+        };
+      });
 
-    setComparisonItems((prev) => [...prev, ...benchItems]);
-    showToast('5 seções clássicas de referência carregadas.');
+      setComparisonItems((prev) => [...prev, ...benchItems]);
+      showToast('5 seções clássicas de referência carregadas.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Não foi possível calcular a comparação.');
+    }
   };
 
-  // Switch tab and capture viewport snapshot when opening Report
+  // The report always uses a fresh velocity map for its own current result,
+  // independently of the last simulator mode, pointer and navigation path.
+  const reportCanvasRef = useRef<FlowViewportHandle>(null);
+  React.useLayoutEffect(() => {
+    setReportSnapshotUrl(
+      activeTab === 'report' && solverResult
+        ? reportCanvasRef.current?.exportPngDataUrl() ?? null
+        : null
+    );
+  }, [activeTab, solverResult]);
+
   const handleNavigate = (tab: ActiveTab) => {
-    if (tab === 'report' && activeTab === 'simulator') {
-      const snap = viewportRef.current?.exportPngDataUrl();
-      if (snap) setReportSnapshotUrl(snap);
-    }
+    if (tab === 'report' && !solverResult) return;
     setActiveTab(tab);
   };
 
@@ -526,33 +570,39 @@ export default function App() {
   };
 
   const handleCompareStudy = (study: SavedStudy) => {
-    const refPo =
-      study.inputMode === 'parametric' && study.shapeType !== 'custom' && study.shapeType !== 'svg'
-        ? getAnalyticalPoiseuilleRef(study.shapeType, study.params)
-        : undefined;
-    const solved = solvePoiseuilleMultigrid(
-      study.outerLoop,
-      study.holes,
-      { ...study.fluid, meshResolution: Math.min(512, study.fluid.meshResolution || 256) },
-      refPo,
-      { useRichardson: true }
-    );
-    setComparisonItems((prev) => [
-      ...prev,
-      {
-        id: `cloud_${study.id}_${Date.now()}`,
-        label: study.title,
-        shapeType: study.shapeType,
-        inputMode: study.inputMode,
-        outerLoop: study.outerLoop,
-        holes: study.holes,
-        fluid: study.fluid,
-        metrics: solved.metrics,
-        addedAtMs: Date.now(),
-      },
-    ]);
-    setActiveTab('comparator');
-    showToast(`"${study.title}" enviado ao Comparador.`);
+    try {
+      const refPo =
+        study.inputMode === 'parametric' && study.shapeType !== 'custom' && study.shapeType !== 'svg'
+          ? getAnalyticalPoiseuilleRef(study.shapeType, study.params)
+          : undefined;
+      const section = study.inputMode === 'parametric' && study.shapeType === 'annulus'
+        ? generateParametricGeometry('annulus', study.params) : study;
+      const solved = solvePoiseuilleMultigrid(
+        section.outerLoop,
+        section.holes,
+        { ...study.fluid, meshResolution: Math.min(512, study.fluid.meshResolution || 256) },
+        refPo,
+        { useRichardson: true, autoRefine: true }
+      );
+      setComparisonItems((prev) => [
+        ...prev,
+        {
+          id: `cloud_${study.id}_${Date.now()}`,
+          label: study.title,
+          shapeType: study.shapeType,
+          inputMode: study.inputMode,
+          outerLoop: study.outerLoop,
+          holes: study.holes,
+          fluid: study.fluid,
+          metrics: solved.metrics,
+          addedAtMs: Date.now(),
+        },
+      ]);
+      setActiveTab('comparator');
+      showToast(`"${study.title}" enviado ao Comparador.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Não foi possível calcular a comparação.');
+    }
   };
 
   const handleRenameStudy = async (studyId: string, title: string, notes: string) => {
@@ -610,8 +660,9 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  disabled={item.id === 'report' && !solverResult}
                   onClick={() => handleNavigate(item.id)}
-                  className={`relative py-4 text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 ${
+                  className={`disabled:opacity-50 relative py-4 text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'text-blue-700 dark:text-cyan-400 font-semibold'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -630,8 +681,9 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
+              disabled={!solverResult}
               onClick={() => setSaveModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors whitespace-nowrap shrink-0"
+              className="disabled:opacity-50 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 transition-colors whitespace-nowrap shrink-0"
             >
               <Save className="w-3.5 h-3.5" />
               Salvar Estudo
@@ -674,6 +726,11 @@ export default function App() {
 
             {/* Right / Main Viewport & Calibrated Metrics Stage */}
             <div className="flex-1 min-w-0 w-full space-y-4">
+              {solveError && (
+                <div role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900 dark:bg-rose-950 dark:text-rose-100">
+                  {solveError}
+                </div>
+              )}
               {/* Workspace Instrument Toolbar (includes live Light CAD / Dark CFD Theme Switcher) */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D111A] px-3.5 py-2.5">
                 {/* Visualization Mode Segmented Control */}
@@ -812,8 +869,9 @@ export default function App() {
 
                   <button
                     type="button"
+                    disabled={!solverResult}
                     onClick={handleAddCurrentToComparator}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                    className="disabled:opacity-50 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
                   >
                     <GitCompare className="w-3.5 h-3.5" />
                     Comparar
@@ -821,9 +879,10 @@ export default function App() {
 
                   <button
                     type="button"
+                    disabled={!solverResult}
                     onClick={handleDownloadCanvasPng}
                     title="Baixar imagem PNG da simulação"
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                    className="disabled:opacity-50 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                   >
                     <ImageDown className="w-3.5 h-3.5" />
                   </button>
@@ -884,7 +943,7 @@ export default function App() {
         {activeTab === 'comparator' && (
           <ComparatorView
             items={comparisonItems}
-            onAddCurrent={handleAddCurrentToComparator}
+            onAddCurrent={solverResult ? handleAddCurrentToComparator : undefined}
             onSeedBenchmarks={handleSeedBenchmarks}
             onRemoveItem={(id) => setComparisonItems((prev) => prev.filter((i) => i.id !== id))}
             onClearAll={() => setComparisonItems([])}
@@ -905,6 +964,26 @@ export default function App() {
             onRenameStudy={handleRenameStudy}
             onDeleteStudy={handleDeleteStudy}
           />
+        )}
+
+        {activeTab === 'report' && solverResult && (
+          <div aria-hidden="true" className="no-print fixed -left-[2000px] top-0 w-[760px] pointer-events-none">
+            <FlowViewportCanvas
+              ref={reportCanvasRef}
+              outerLoop={activeGeometry.outerLoop}
+              holes={activeGeometry.holes}
+              solverResult={solverResult}
+              vizMode="velocity2d"
+              colorMap={colorMap}
+              showIsolines={showIsolines}
+              showMesh={false}
+              isDark={false}
+              inputMode="parametric"
+              cadTool="edit"
+              cadSnap={false}
+              onGeometryEdit={() => {}}
+            />
+          </div>
         )}
 
         {activeTab === 'report' && solverResult && (
@@ -1044,7 +1123,7 @@ export default function App() {
                   </button>
                   <button
                     type="submit"
-                    disabled={savingCloud}
+                    disabled={savingCloud || !solverResult}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 dark:bg-cyan-600 text-white hover:bg-blue-800 dark:hover:bg-cyan-500 disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />

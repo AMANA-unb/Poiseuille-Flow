@@ -9,6 +9,9 @@ import type {
   SolverFieldResult,
   VisualizationMode,
 } from '../types/duct';
+import { sampleColorMap } from './colorMap';
+import { metricLabel } from './QualityNotice';
+import { AnalyticalProfile } from './AnalyticalProfile';
 import { formatNumber } from '../utils/formatters';
 import type { CadTool } from './GeometryControlPanel';
 
@@ -29,45 +32,6 @@ interface FlowViewportCanvasProps {
   cadTool: CadTool;
   cadSnap: boolean;
   onGeometryEdit: (outerLoop: Point2D[], holes: HoleLoop[]) => void;
-}
-
-function sampleColorMap(tRaw: number, map: ColorMapId): [number, number, number] {
-  const t = Math.max(0, Math.min(1, tRaw));
-  const stops: Record<ColorMapId, [number, number, number][]> = {
-    viridis: [
-      [68, 1, 84],
-      [59, 82, 139],
-      [33, 145, 140],
-      [94, 201, 98],
-      [253, 231, 37],
-    ],
-    cyanAmber: [
-      [12, 26, 52],
-      [14, 96, 152],
-      [6, 182, 212],
-      [245, 158, 11],
-      [254, 243, 199],
-    ],
-    thermal: [
-      [18, 22, 58],
-      [104, 34, 134],
-      [196, 62, 74],
-      [246, 148, 34],
-      [252, 250, 178],
-    ],
-  };
-
-  const palette = stops[map];
-  const scaled = t * (palette.length - 1);
-  const idx = Math.min(palette.length - 2, Math.floor(scaled));
-  const frac = scaled - idx;
-  const c0 = palette[idx];
-  const c1 = palette[idx + 1];
-  return [
-    Math.round(c0[0] + (c1[0] - c0[0]) * frac),
-    Math.round(c0[1] + (c1[1] - c0[1]) * frac),
-    Math.round(c0[2] + (c1[2] - c0[2]) * frac),
-  ];
 }
 
 export const FlowViewportCanvas = React.forwardRef<FlowViewportHandle, FlowViewportCanvasProps>(
@@ -184,8 +148,11 @@ export const FlowViewportCanvas = React.forwardRef<FlowViewportHandle, FlowViewp
       };
     }, [canvasSize, outerLoop, holes, inputMode]);
 
-    // Main High-DPI Canvas Render Loop
-    useEffect(() => {
+    // A probe belongs to the field it sampled.
+    React.useLayoutEffect(() => setProbe(null), [solverResult]);
+
+    // Complete drawing before the report captures the canvas.
+    React.useLayoutEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
@@ -862,6 +829,7 @@ export const FlowViewportCanvas = React.forwardRef<FlowViewportHandle, FlowViewp
     };
 
     return (
+      <>
       <div
         ref={containerRef}
         className="relative w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0E17] overflow-hidden"
@@ -914,7 +882,7 @@ export const FlowViewportCanvas = React.forwardRef<FlowViewportHandle, FlowViewp
         {probe && vizMode !== 'profile25d' && (
           <div className="pointer-events-none absolute bottom-3 left-16 flex flex-wrap items-center gap-x-3 gap-y-0.5 px-2.5 py-1 rounded-md bg-white/92 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200">
             <span>
-              x={formatNumber(probe.xMm, 2)} y={formatNumber(probe.yMm, 2)} mm
+              x={metricLabel(probe.xMm, 2)} y={metricLabel(probe.yMm, 2)} mm
             </span>
             <span className="text-slate-300 dark:text-slate-700">·</span>
             {probe.inside ? (
@@ -958,6 +926,10 @@ export const FlowViewportCanvas = React.forwardRef<FlowViewportHandle, FlowViewp
           </div>
         )}
       </div>
+      {solverResult && (solverResult.metrics.seriesTerms || solverResult.metrics.annulus) && (
+        <AnalyticalProfile outerLoop={outerLoop} metrics={solverResult.metrics} />
+      )}
+      </>
     );
   }
 );

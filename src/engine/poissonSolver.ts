@@ -5,6 +5,8 @@ import type {
   SolverFieldResult,
   SolverMetrics,
 } from '../types/duct';
+import { sampleAnnulus } from './annulusExact';
+import { sampleRectangle } from './rectangleSeries';
 import { computeDomainGeometry, getBoundingBox, pointInDomain } from './geometry';
 
 interface Segment {
@@ -449,6 +451,26 @@ export function probeSolverField(
 } {
   const { nx, ny, minX, minY, dx, dy, insideMask, wField, wMean, wMax, wallShearField, metrics } =
     result;
+  const outside = { inside: false, uLocalMS: 0, uNormMean: 0, uNormMax: 0, shearPa: 0 };
+  const domain = result.samplingDomain;
+  if (domain && (metrics.seriesTerms || metrics.annulus)) {
+    const sample = metrics.annulus
+      ? sampleAnnulus(metrics.annulus.outerRadius, metrics.annulus.innerRadius, xMm, yMm)
+      : sampleRectangle(domain.outerLoop, xMm, yMm);
+    if (!sample.inside) return outside;
+    const uNormMean = sample.w / wMean;
+    return {
+      inside: true, uNormMean, uNormMax: sample.w / wMax,
+      uLocalMS: metrics.meanVelocityMS * uNormMean,
+      shearPa: metrics.dpPerMeterPa * sample.gradient * 1e-3,
+    };
+  }
+  // The display mask is decimated. A solid may lie entirely between two
+  // display samples even when the numerical grid correctly resolves it.
+  const walls = domain ? collectBoundarySegments(domain.outerLoop, domain.holes) : [];
+  if (domain && (!pointInDomain(xMm, yMm, domain.outerLoop, domain.holes) ||
+      isOnBoundary(xMm, yMm, walls, (1e-9 * Math.min(dx, dy)) ** 2))) return outside;
+
   const fi = (xMm - minX) / dx;
   const fj = (yMm - minY) / dy;
   const i = Math.round(fi);
@@ -474,16 +496,29 @@ export function probeSolverField(
   const idx01 = idx00 + nx;
   const idx11 = idx01 + 1;
 
+  // Never blend across a wall. Blocked neighbours contribute the zero
+  // Dirichlet value; for shear use the closest visible fluid node.
+  let nearest = -1, distance = Infinity;
+  const visibleW = (index: number) => {
+    if (!insideMask[index]) return 0;
+    const rx = minX + (index % nx) * dx - xMm;
+    const ry = minY + Math.floor(index / nx) * dy - yMm;
+    if (walls.length && findCutFraction(xMm, yMm, rx, ry, walls) < 1) return 0;
+    const d2 = rx * rx + ry * ry;
+    if (d2 < distance) { nearest = index; distance = d2; }
+    return wField[index];
+  };
   const wInterp =
-    (1 - tx) * (1 - ty) * wField[idx00] +
-    tx * (1 - ty) * wField[idx10] +
-    (1 - tx) * ty * wField[idx01] +
-    tx * ty * wField[idx11];
+    (1 - tx) * (1 - ty) * visibleW(idx00) +
+    tx * (1 - ty) * visibleW(idx10) +
+    (1 - tx) * ty * visibleW(idx01) +
+    tx * ty * visibleW(idx11);
+  if (nearest < 0) return outside;
 
   const uNormMean = wMean > 1e-12 ? wInterp / wMean : 0;
   const uNormMax = wMax > 1e-12 ? wInterp / wMax : 0;
   const uLocalMS = metrics.meanVelocityMS * uNormMean;
-  const shearPa = metrics.dpPerMeterPa * wallShearField[idx] * 1e-3;
+  const shearPa = metrics.dpPerMeterPa * wallShearField[nearest] * 1e-3;
 
   return {
     inside: true,

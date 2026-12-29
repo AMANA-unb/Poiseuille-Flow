@@ -8,6 +8,7 @@ export interface SolverWorkerRequest {
   fluid: FluidConfig;
   analyticalRefPo?: number;
   useRichardson: boolean;
+  autoRefine?: boolean;
 }
 
 export type SolverWorkerResponse =
@@ -41,6 +42,7 @@ workerScope.onmessage = (event: MessageEvent<SolverWorkerRequest>) => {
   try {
     const result = solvePoiseuilleMultigrid(outerLoop, holes, fluid, analyticalRefPo, {
       useRichardson,
+      autoRefine: event.data.autoRefine,
       onProgress: (stage, pct) => {
         workerScope.postMessage({ type: 'progress', requestId, stage, pct });
       },

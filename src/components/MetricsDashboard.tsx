@@ -1,4 +1,5 @@
 import React from 'react';
+import { QualityNotice, metricLabel, regimeNote } from './QualityNotice';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import type { FluidConfig, SolverMetrics } from '../types/duct';
 import { formatNumber, formatSmart } from '../utils/formatters';
@@ -15,30 +16,24 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({ metrics, flu
           icon: CheckCircle2,
           tone: 'text-emerald-700 dark:text-emerald-400',
           label: 'Regime Laminar (Re < 2.300)',
-          detail: 'Perda de carga laminar plenamente válida para esta condição operacional.',
         }
       : metrics.regime === 'transition'
         ? {
             icon: Info,
             tone: 'text-amber-700 dark:text-amber-400',
             label: 'Regime de Transição (2.300 ≤ Re ≤ 4.000)',
-            detail:
-              'O Número de Poiseuille (f·Re) é propriedade geométrica fixa; a perda real pode oscilar na transição.',
           }
         : {
             icon: AlertTriangle,
             tone: 'text-rose-700 dark:text-rose-400',
             label: 'Regime Turbulento (Re > 4.000)',
-            detail:
-              'O Poiseuille inerente da seção segue exato, mas a perda de carga real nesta vazão exige regime turbulento.',
           };
 
   const RegimeIcon = regimeInfo.icon;
-  const uncertaintyAbs = metrics.richardson?.uncertaintyAbs;
 
   return (
     <div className="space-y-4">
-      {/* Primary 4-column Calibrated KPI Strip */}
+      <QualityNotice metrics={metrics} />
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {/* KPI 1: Poiseuille Darcy + concise uncertainty */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D111A] p-4 flex flex-col justify-between">
@@ -49,13 +44,9 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({ metrics, flu
             <span className="text-3xl font-mono font-bold tabular-nums tracking-tight text-blue-700 dark:text-cyan-400">
               {formatNumber(metrics.poDarcy, 4)}
             </span>
-            {uncertaintyAbs !== undefined && (
-              <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                ± {formatNumber(uncertaintyAbs, 4)}
-              </span>
-            )}
           </div>
           <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
+            {metrics.seriesTerms && <span>Série retangular · {metrics.seriesTerms} termos</span>}
             <span>Fanning: {formatNumber(metrics.poFanning, 4)}</span>
             <span aria-hidden="true">·</span>
             <span>Po/64: {formatNumber(metrics.shapeFactorVsCircle, 4)}</span>
@@ -86,12 +77,12 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({ metrics, flu
           </div>
           <div className="mt-2 flex items-baseline gap-1.5">
             <span className="text-2xl font-mono font-bold tabular-nums tracking-tight text-slate-900 dark:text-slate-100">
-              {formatNumber(metrics.dhMm, 3)}
+              {metricLabel(metrics.dhMm, 3)}
             </span>
             <span className="text-xs font-mono text-slate-400 dark:text-slate-500">mm</span>
           </div>
           <div className="mt-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            A = {formatNumber(metrics.areaMm2, 2)} mm² · P = {formatNumber(metrics.perimeterMm, 2)} mm
+            A = {metricLabel(metrics.areaMm2, 2)} mm² · P = {formatNumber(metrics.perimeterMm, 2)} mm
           </div>
         </div>
 
@@ -102,7 +93,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({ metrics, flu
           </div>
           <div className="mt-2 flex items-baseline gap-1.5">
             <span className="text-2xl font-mono font-bold tabular-nums tracking-tight text-slate-900 dark:text-slate-100">
-              {formatNumber(metrics.saintVenantEff, 2)}
+              {metricLabel(metrics.saintVenantEff, 2)}
             </span>
             <span className="text-xs font-mono text-slate-400 dark:text-slate-500">%</span>
           </div>
@@ -119,7 +110,7 @@ export const MetricsDashboard: React.FC<MetricsDashboardProps> = ({ metrics, flu
             <RegimeIcon className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${regimeInfo.tone}`} />
             <div className="text-xs">
               <span className={`font-semibold ${regimeInfo.tone}`}>{regimeInfo.label}</span>
-              <span className="text-slate-500 dark:text-slate-400 ml-2">{regimeInfo.detail}</span>
+              <span className="text-slate-500 dark:text-slate-400 ml-2">{regimeNote(metrics.regime)}</span>
             </div>
           </div>
           <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">

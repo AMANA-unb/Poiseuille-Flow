@@ -1,5 +1,5 @@
 import type { HoleLoop, Point2D } from '../types/duct';
-import { ensureCCW, ensureCW, pointInPolygon, polygonArea } from './geometry';
+import { ensureCCW, ensureCW, polygonArea, validateDomain } from './geometry';
 
 export interface SvgPreset {
   id: string;
@@ -81,8 +81,7 @@ function sampleSvgArc(
   xAxisRotDeg: number,
   largeArcFlag: number,
   sweepFlag: number,
-  p1: Point2D,
-  steps = 18
+  p1: Point2D
 ): Point2D[] {
   let rx = Math.abs(rxIn);
   let ry = Math.abs(ryIn);
@@ -133,6 +132,10 @@ function sampleSvgArc(
   );
   if (!sweepFlag && dTheta > 0) dTheta -= 2 * Math.PI;
   if (sweepFlag && dTheta < 0) dTheta += 2 * Math.PI;
+
+  // Keep angular sampling independent of the PDE grid. A fixed 18 chords
+  // per command caused a 0.127% area bias even for a quarter ellipse.
+  const steps = Math.max(18, Math.round(288 * Math.abs(dTheta) / (Math.PI / 2)));
 
   const out: Point2D[] = [];
   for (let i = 1; i <= steps; i++) {
@@ -352,6 +355,8 @@ export function parseSvgToCrossSection(
     throw new Error('SVG inválido: verifique se a estrutura XML do arquivo está correta.');
   }
 
+  if (doc.querySelector('[transform]'))
+    throw new Error('Aplique as transformações aos vértices antes de importar o SVG.');
   const rawLoops: Point2D[][] = [];
 
   // <path>
@@ -419,7 +424,7 @@ export function parseSvgToCrossSection(
     const r = parseFloat(el.getAttribute('r') || '0');
     if (r <= 0) return;
     const pts: Point2D[] = [];
-    const n = 64;
+    const n = 512;
     for (let i = 0; i < n; i++) {
       const a = (2 * Math.PI * i) / n;
       pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
@@ -435,7 +440,7 @@ export function parseSvgToCrossSection(
     const ry = parseFloat(el.getAttribute('ry') || '0');
     if (rx <= 0 || ry <= 0) return;
     const pts: Point2D[] = [];
-    const n = 64;
+    const n = 512;
     for (let i = 0; i < n; i++) {
       const a = (2 * Math.PI * i) / n;
       pts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
@@ -454,17 +459,9 @@ export function parseSvgToCrossSection(
     );
   }
 
-  // Largest loop is the outer wall; smaller loops contained inside it become internal holes
-  const primary = validLoops[0];
-  const rawHoles: Point2D[][] = [];
-
-  for (let i = 1; i < validLoops.length && rawHoles.length < 4; i++) {
-    const candidate = validLoops[i];
-    const probePt = candidate[0];
-    if (pointInPolygon(probePt.x, probePt.y, primary)) {
-      rawHoles.push(candidate);
-    }
-  }
+  if (validLoops.length !== rawLoops.length || validLoops.length > 5)
+    throw new Error('Use um contorno válido com até quatro furos internos válidos.');
+  const [primary, ...rawHoles] = validLoops;
 
   // Flip Y (SVG Y-down -> Cartesian Y-up), center at origin, and scale to targetWidthMm
   let minX = Infinity;
@@ -495,5 +492,6 @@ export function parseSvgToCrossSection(
     points: ensureCW(transform(h)),
   }));
 
+  validateDomain(outerLoop, holes);
   return { outerLoop, holes };
 }
