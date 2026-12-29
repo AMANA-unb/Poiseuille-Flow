@@ -1,4 +1,4 @@
-import { metricLabel } from './QualityNotice';
+import { ComparisonQuality, metricLabel } from './QualityNotice';
 import React, { useMemo, useState } from 'react';
 import { Download, Layers, Plus, Trash2 } from 'lucide-react';
 import type { ComparisonItem, HoleLoop, Point2D } from '../types/duct';
@@ -189,6 +189,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                           {formatNumber(item.metrics.poDarcy, 3)}
                         </span>
                       </div>
+                      <div className="text-[11px]"><ComparisonQuality metrics={item.metrics} compact /></div>
                       <div className="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800/80 overflow-hidden">
                         <div
                           style={{ width: `${pct}%` }}
@@ -225,6 +226,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                           {metricLabel(item.metrics.saintVenantEff, 2)}%
                         </span>
                       </div>
+                      <div className="text-[11px]"><ComparisonQuality metrics={item.metrics} compact /></div>
                       <div className="h-2.5 w-full rounded bg-slate-100 dark:bg-slate-800/80 overflow-hidden">
                         <div
                           style={{ width: `${pct}%` }}
@@ -287,7 +289,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                             className="cursor-pointer accent-blue-700 dark:accent-cyan-500"
                           />
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 min-w-64">
                           <div className="flex items-center gap-2.5">
                             <MiniCrossSectionSvg outerLoop={item.outerLoop} holes={item.holes} size={34} />
                             <div>
@@ -299,6 +301,7 @@ export const ComparatorView: React.FC<ComparatorViewProps> = ({
                               </div>
                             </div>
                           </div>
+                          <ComparisonQuality metrics={item.metrics} />
                         </td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                           {metricLabel(item.metrics.areaMm2, 2)}

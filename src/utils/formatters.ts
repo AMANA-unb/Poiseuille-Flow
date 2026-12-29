@@ -123,7 +123,23 @@ export function exportStudyCsv(
   triggerFileDownload(`poiseuille_${safeName}.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
-export function exportComparisonCsv(items: ComparisonItem[]) {
+// Read the metadata stored with this result, never the current simulator controls.
+export function getComparisonQuality(metrics: SolverMetrics) {
+  const q = metrics.quality;
+  const status = q?.status === 'analytic' || q?.status === 'estimated' || q?.status === 'review'
+    ? q.status : 'unknown';
+  // Analytical solutions use N only to sample the image.
+  const effectiveN = q && status !== 'analytic' && Number.isInteger(q.effectiveN) && q.effectiveN > 0
+    ? q.effectiveN : undefined;
+  return {
+    status,
+    method: metrics.solverMethod || 'Não informado',
+    effectiveN,
+    warnings: q?.warnings ?? [],
+  } as const;
+}
+
+export function formatComparisonCsv(items: ComparisonItem[]) {
   const header = [
     'Seção',
     'Tipo',
@@ -137,9 +153,14 @@ export function exportComparisonCsv(items: ComparisonItem[]) {
     'Re',
     'ΔP/L (Pa/m)',
     'Perda de Carga hf (m.c.f.)',
+    'Estado numérico',
+    'Método',
+    'N efetivo',
+    'Avisos',
   ];
-  const lines = items.map((item) =>
-    [
+  const lines = items.map((item) => {
+    const quality = getComparisonQuality(item.metrics);
+    return [
       item.label,
       getShapeLabel(item.shapeType),
       decimal(item.metrics.areaMm2, 3),
@@ -152,10 +173,18 @@ export function exportComparisonCsv(items: ComparisonItem[]) {
       decimal(item.metrics.reynolds, 1),
       decimal(item.metrics.dpPerMeterPa, 4),
       decimal(item.metrics.headLossM, 6),
+      quality.status,
+      quality.method,
+      quality.effectiveN ?? '',
+      quality.warnings.join(' | '),
     ]
       .map((c) => `"${String(c).replace(/"/g, '""')}"`)
-      .join(';')
-  );
-  const csv = '\uFEFF' + [header.join(';'), ...lines].join('\n');
+      .join(';');
+  });
+  return '\uFEFF' + [header.join(';'), ...lines].join('\n');
+}
+
+export function exportComparisonCsv(items: ComparisonItem[]) {
+  const csv = formatComparisonCsv(items);
   triggerFileDownload('poiseuille_comparativo_secoes.csv', csv, 'text/csv;charset=utf-8;');
 }

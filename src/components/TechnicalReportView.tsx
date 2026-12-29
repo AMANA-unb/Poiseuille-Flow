@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Download, FileJson, ImageDown, Printer } from 'lucide-react';
 import { AnalyticalProfile } from './AnalyticalProfile';
-import { QualityNotice, metricLabel, regimeNote } from './QualityNotice';
+import { ComparisonQuality, QualityNotice, metricLabel, regimeNote } from './QualityNotice';
 import { getBoundingBox } from '../engine/geometry';
 import type {
   ComparisonItem,
@@ -539,8 +539,11 @@ export const TechnicalReportView: React.FC<TechnicalReportViewProps> = ({
               </thead>
               <tbody>
                 {comparisonItems.map((item) => (
-                  <tr key={item.id} className="border-b border-slate-200 last:border-b-0">
-                    <td className="py-1.5 px-3 font-medium text-slate-900">{item.label}</td>
+                  <tr key={item.id} className="border-b border-slate-200 last:border-b-0 print-break-inside-avoid">
+                    <td className="py-1.5 px-3 font-medium text-slate-900 wrap-anywhere">
+                      {item.label}
+                      <ComparisonQuality metrics={item.metrics} print />
+                    </td>
                     <td className="py-1.5 px-2 text-right font-mono tabular-nums">
                       {formatNumber(item.metrics.dhMm, 3)}
                     </td>

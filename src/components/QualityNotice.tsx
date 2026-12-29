@@ -1,11 +1,33 @@
 import type { SolverMetrics } from '../types/duct';
-import { formatNumber, formatSmart } from '../utils/formatters';
+import { formatNumber, formatSmart, getComparisonQuality } from '../utils/formatters';
 
 const label = {
   analytic: 'Solução analítica',
   estimated: 'Estimativa numérica',
   review: 'Revisão necessária',
+  unknown: 'Sem avaliação de confiabilidade',
 };
+
+export function ComparisonQuality({
+  metrics, compact = false, print = false,
+}: { metrics: SolverMetrics; compact?: boolean; print?: boolean }) {
+  const { status, method, effectiveN, warnings } = getComparisonQuality(metrics);
+  const caution = status === 'review' || status === 'unknown';
+  const color = caution
+    ? 'text-amber-800' + (print ? '' : ' dark:text-amber-300')
+    : 'text-slate-700' + (print ? '' : ' dark:text-slate-300');
+  const state = <strong className={color}>{label[status]}</strong>;
+  if (compact) return state;
+
+  return (
+    <div data-quality={status} className={'mt-1 text-[11px] leading-snug font-normal wrap-anywhere ' + color}>
+      <p>{state} · {method}</p>
+      {status === 'analytic' && <p>Sem malha de integração</p>}
+      {effectiveN != null && <p>N efetivo {effectiveN}</p>}
+      {warnings.map((warning, i) => <p key={i} className="font-semibold">{warning}</p>)}
+    </div>
+  );
+}
 
 export function regimeNote(regime: SolverMetrics['regime']) {
   if (regime === 'transition') {
