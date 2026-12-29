@@ -1,6 +1,6 @@
 # MEMORIAL DESCRITIVO TÉCNICO — REGISTRO DE PROGRAMA DE COMPUTADOR (INPI)
 
-**DOCUMENTO CONFIDENCIAL DE PROPRIEDADE INTELECTUAL**  
+**Versão pública para revisão técnica. Não é o dossiê de protocolo.**
 Este memorial acompanha o código-fonte do programa **Poiseuille Studio** para fins de **Registro de Programa de Computador (RPC)** junto ao **Instituto Nacional da Propriedade Industrial (INPI)**, nos termos da Lei nº 9.609/1998 e da Lei nº 9.610/1998.
 
 ---
@@ -11,12 +11,13 @@ Este memorial acompanha o código-fonte do programa **Poiseuille Studio** para f
 | :--- | :--- |
 | **Título do Programa** | Poiseuille Studio |
 | **Versão** | 1.0.0 |
-| **Autor e Titular** | [Preencher nome completo no portal e-INPI] |
+| **Autores** | Confirmar os responsáveis pelas contribuições ao código. |
+| **Titular** | Confirmar com o Nupitec/CDT se o desenvolvimento ocorreu no âmbito da UnB; não presumir titularidade individual. |
 | **E-mail do Titular** | [Preencher e-mail do titular no portal e-INPI] |
-| **Data de Criação / Conclusão** | Dezembro de 2026 *(ajustar se necessário para a data exata do depósito)* |
+| **Data de Criação / Conclusão** | A confirmar com os autores, separadamente da data do depósito. |
 | **Linguagens de Programação** | TypeScript, JavaScript, HTML5, CSS3 |
-| **Campo de Aplicação (Sugestão INPI)** | `EG-01` (Engenharia) / `CI-01` (Científico) / `IN-04` (Industrial) |
-| **Tipo de Programa (Sugestão INPI)** | `SM-01` (Simulação e Modelagem) / `CA-02` (Projeto Assistido por Computador — CAD) |
+| **Campo de aplicação** | Confirmar na tabela oficial vigente. |
+| **Tipo de programa** | Confirmar na tabela oficial vigente. |
 | **Plataforma / Ambiente** | Aplicação Web multiplataforma (navegadores modernos com suporte a HTML5 Canvas e Web Workers) |
 | **Algoritmo de Hash (INPI)** | SHA-512 (gerado a partir do arquivo `.zip` contendo o código-fonte e este memorial) |
 
@@ -24,12 +25,12 @@ Este memorial acompanha o código-fonte do programa **Poiseuille Studio** para f
 
 ## 2. Objetivo e Finalidade do Software
 
-O **Poiseuille Studio** é um software de engenharia voltado para a determinação direta e de alta precisão da **perda de carga inerente à geometria da seção transversal de dutos, canais e microcanais** em escoamento laminar plenamente desenvolvido, expressa pelo **Número de Poiseuille** ($Po = f_D \cdot Re$).
+O **Poiseuille Studio** é um software de engenharia voltado para a estimativa numérica da **perda de carga inerente à geometria da seção transversal de dutos, canais e microcanais** em escoamento laminar plenamente desenvolvido, expressa pelo **Número de Poiseuille** ($Po = f_D \cdot Re$).
 
-Diferentemente de tabelas clássicas de mecânica dos fluidos — restritas a poucas seções padronizadas (círculo, quadrado, retângulo e anel concêntrico) — o software permite que engenheiros, projetistas e indústrias insiram **qualquer geometria transversal arbitrária**, inclusive perfis não convexos e seções com múltiplos furos ou obstáculos internos, obtendo em segundos:
+Diferentemente de tabelas clássicas de mecânica dos fluidos — restritas a poucas seções padronizadas (círculo, quadrado, retângulo e anel concêntrico) — o software permite que engenheiros, projetistas e indústrias insiram **geometrias representadas por contornos poligonais fechados**, inclusive perfis não convexos e seções com múltiplos furos ou obstáculos internos, obtendo em segundos:
 
-- O **Número de Poiseuille** de Darcy ($Po = f_D \cdot Re$) e de Fanning ($f_F \cdot Re = Po / 4$) com precisão validada até a 4ª casa decimal (confirmando a 3ª casa) e estimativa quantitativa de incerteza numérica;
-- Propriedades geométricas exatas da seção: Área molhada ($A$), Perímetro molhado ($P$), Diâmetro Hidráulico ($D_h = 4A/P$) e dimensão de envelope ($L \times H$);
+- O **Número de Poiseuille** de Darcy ($Po = f_D \cdot Re$) e de Fanning ($f_F \cdot Re = Po / 4$) com estimativa de incerteza de malha quando o refinamento permite;
+- Propriedades geométricas calculadas para o contorno discretizado: Área molhada ($A$), Perímetro molhado ($P$), Diâmetro Hidráulico ($D_h = 4A/P$) e dimensão de envelope ($L \times H$);
 - Desempenho hidráulico para qualquer fluido de trabalho (padrão ou personalizado): Gradiente de pressão ($\Delta P / L$), Perda de carga total ($\Delta P$), Altura manométrica de perda ($h_f$), Número de Reynolds ($Re$), razão de velocidades ($u_{\max}/\bar{u}$), tensão de cisalhamento média e máxima na parede ($\tau_w$), potência de bombeamento ($W$) e eficiência hidráulica relativa ao duto circular equivalente;
 - Visualização interativa do campo de velocidades 2D (com isolinhas, malha e sonda de inspeção ponto a ponto), perfil tridimensional isométrico 2.5D e mapa de tensão de cisalhamento na parede;
 - Comparação direta entre múltiplas geometrias candidatas;
@@ -85,17 +86,24 @@ A partir da solução $w(x,y)$, o programa calcula as grandezas fundamentais:
 1. **Classificação de Domínio e Células Cortadas (Scanline $O(N \cdot M)$):** Varredura exata horizontal e vertical das arestas do polígono externo e dos furos internos para determinar a máscara de interior e as frações de distância exatas até o contorno ($\theta_W, \theta_E, \theta_S, \theta_N$).
 2. **Discretização de Contorno Curvo (Shortley-Weller):** Aplicação de estêncil de diferenças finitas de 2ª ordem adaptado para células cortadas junto a $\partial\Omega$, eliminando o erro de "escada" (*staircasing*) típico de malhas cartesianas comuns.
 3. **Resolução Multigrid Geométrico (FMG + V-Cycles):** Hierarquia de malhas alinhadas ($2^k m + 1$) com suavização Red-Black Gauss-Seidel, restrição ponderada em domínios cortados e prolongação bilinear, atingindo convergência acelerada em tempo $O(N_{\text{nós}})$.
-4. **Quadratura Composta de Contorno e Extrapolação de Richardson em 3 Malhas:** Integração trapezoidal corrigida nas fronteiras cortadas combinada com extrapolação de Richardson em três níveis de malha ($h$, $2h$, $4h$) para refinamento assintótico e estimativa da incerteza numérica (GCI).
+4. **Quadratura Composta de Contorno e Extrapolação de Richardson em 3 Malhas:** Integração trapezoidal corrigida nas fronteiras cortadas combinada com extrapolação de Richardson em três níveis de malha ($h$, $2h$, $4h$) para estimar a incerteza de malha (GCI). O ajuste usa os espaçamentos efetivos. Sem ordem observada aceitável ou com solução iterativa inadequada, o resultado usa a malha fina, sem extrapolação nem GCI.
 
-### Benchmarks de Validação Numérica (Malha $1024 \times 1024$)
+### Benchmarks de verificação numérica
 
-| Seção Transversal | Valor Analítico ($Po$) | Resultado do Software ($Po$) | Desvio Absoluto |
-| :--- | :---: | :---: | :---: |
-| Círculo | `64,0000` | `64,0000` | `-0,00001` |
-| Quadrado | `56,9083` | `56,9083` | `+0,00003` |
-| Retângulo (razão 4:1) | `72,9311` | `72,9311` | `+0,00001` |
-| Semicírculo | `63,0672` | `63,0672` | `+0,00004` |
-| Anel Concêntrico ($r_i/r_o = 0{,}5$) | `95,2502` | `95,2498` | `-0,00040` |
+Resultados para resolução nominal fina 1024, com extrapolação de Richardson quando aplicável. A resolução nominal não é necessariamente o número de nós. O script calcula as referências analíticas.
+
+| Seção | Referência | Software | Erro absoluto |
+| --- | ---: | ---: | ---: |
+| Círculo | 64,000000 | 63,999990 | 1,01 × 10⁻⁵ |
+| Quadrado | 56,908308 | 56,908308 | 3,25 × 10⁻⁹ |
+| Retângulo 4:1 | 72,931107 | 72,931097 | 1,04 × 10⁻⁵ |
+| Semicírculo (corte pelo centro) | 63,067326 | 63,067238 | 8,79 × 10⁻⁵ |
+| Anel concêntrico (raio interno / externo = 0,5) | 95,250161 | 95,249745 | 4,15 × 10⁻⁴ |
+
+Erros calculados antes do arredondamento. Os cinco casos verificam o número de Poiseuille, não o campo local nem a precisão para geometrias arbitrárias. A aproximação poligonal do contorno curvo não está incluída no GCI.
+
+Reprodução: `node scripts/validate-poiseuille.mjs 1024` com Node.js 24. O teste exige erro relativo de Po inferior a 0,1% para os cinco casos, sem certificar casas decimais.
+
 
 ---
 
@@ -166,13 +174,10 @@ Execute **um** dos comandos abaixo no computador onde salvou o `.zip`:
 
 Copie exatamente a sequência hexadecimal de 128 caracteres retornada. **Não modifique nem recompacte** o arquivo `.zip` após gerar esse hash (qualquer alteração de 1 byte muda completamente o SHA-512).
 
-### Passo 3 — Protocolar no Portal e-INPI
-1. Acesse o portal do **INPI** (`gov.br/inpi`) → **Programa de Computador** → **e-INPI**.
-2. Emita e pague a **GRU** (Guia de Recolhimento da União) correspondente ao serviço *Pedido de Registro de Programa de Computador* (código `730` — verifique o desconto para Pessoa Física).
-3. Após a compensação da GRU, acesse o sistema **e-Software** com o número da GRU paga.
-4. Preencha os dados da **Seção 1** deste memorial, selecione **Algoritmo SHA-512**, cole o hash gerado no Passo 2 e anexe a **Declaração de Veracidade (DV)** gerada pelo próprio sistema (assinada digitalmente com conta **gov.br** nível Prata/Ouro ou certificado digital).
-5. Conclua o envio e guarde o protocolo junto com o arquivo `PoiseuilleStudio_v1.0_INPI.zip` original.
+### Passo 3 — Confirmar a via institucional antes do protocolo
 
----
+Se o programa foi desenvolvido no âmbito da UnB, consultar o [Nupitec/CDT](https://cdt.unb.br/pt-br/perguntas-frequentes-sobre-programas-de-computador) para confirmar autores, titularidade, versão e entrega. O Nupitec orienta o envio do arquivo de entrada e prepara o resumo digital no fluxo institucional.
 
-*Documento técnico preparado para registro de programa de computador — Poiseuille Studio v1.0.0.*
+Quando for aplicável o protocolo direto, consultar o [Guia Básico do INPI](https://www.gov.br/inpi/pt-br/servicos/programas-de-computador/guia-basico). O pedido é feito pelo e-Software (serviço 730). A Declaração de Veracidade requer assinatura digital qualificada com certificado ICP-Brasil; a assinatura avançada do gov.br não é aceita. O INPI recebe o resumo digital e a documentação exigida, não o pacote de código-fonte. Preserve o pacote exato sob guarda do titular.
+
+Esta descrição técnica não comprova registro.

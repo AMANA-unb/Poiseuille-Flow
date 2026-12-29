@@ -517,8 +517,9 @@ export function getAnalyticalPoiseuilleRef(
     }
 
     case 'semicircle': {
-      if (Math.abs(params.cutRatio) < 0.01) {
-        return 63.0672;
+      if (params.cutRatio === 0) {
+        const dh = 2 * Math.PI / (Math.PI + 2);
+        return 2 * dh * dh / (1 / 4 - 2 / Math.PI ** 2);
       }
       return undefined;
     }

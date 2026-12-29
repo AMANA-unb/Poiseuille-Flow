@@ -56,11 +56,11 @@ export interface RichardsonVerification {
   poCoarse: number;
   poMedium: number;
   poFine: number;
-  poExtrapolated: number;
-  observedOrderP: number;
-  gciFinePct: number;
-  uncertaintyAbs: number;
-  confirmedDecimals: number;
+  poExtrapolated?: number;
+  observedOrderP?: number;
+  gciFinePct?: number;
+  uncertaintyAbs?: number;
+  extrapolationApplied: boolean;
 }
 
 export interface SolverMetrics {

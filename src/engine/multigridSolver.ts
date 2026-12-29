@@ -712,8 +712,8 @@ export interface MultigridSolveOptions {
 }
 
 /**
- * High-precision Multigrid Poiseuille Solver with optional 3-grid Richardson Extrapolation
- * and ASME V&V 20 Grid Convergence Index (GCI) for 4-decimal-place engineering verification.
+ * Multigrid Poiseuille solver with optional three-grid Richardson extrapolation.
+ * Grid uncertainty is estimated only for suitable refinement sequences.
  */
 export function solvePoiseuilleMultigrid(
   outerLoop: Point2D[],
@@ -740,7 +740,7 @@ export function solvePoiseuilleMultigrid(
   let finalIntegralW: number;
   let fineSolution: ReturnType<typeof solveSingleGridMultigrid>;
 
-  if (useRichardson) {
+  if (useRichardson && fineRes >= 256) {
     const resCoarse = Math.max(64, Math.round(fineRes / 4));
     const resMed = Math.max(128, Math.round(fineRes / 2));
 
@@ -761,45 +761,40 @@ export function solvePoiseuilleMultigrid(
     const diff32 = f3 - f2;
     const diff21 = f2 - f1;
 
-    // Observed convergence order p (monotone check + safe fallback to 2nd order theoretical)
-    let orderP = 2.0;
-    const monotone = diff32 * diff21 > 0;
-    if (monotone && Math.abs(diff21) > 1e-8 && Math.abs(diff32) > 1e-8) {
-      const ratio = Math.abs(diff32 / diff21);
-      const pObs = Math.log(ratio) / Math.LN2;
-      if (Number.isFinite(pObs) && pObs >= 1.1 && pObs <= 2.6) {
-        orderP = pObs;
+    const r21 = sol2.fine.h / sol1.fine.h;
+    const r32 = sol3.fine.h / sol2.fine.h;
+    // Fit f(h) = f(0) + C h^p using actual mesh spacings, not nominal resolutions.
+    let observedOrderP: number | undefined;
+    const resolved = [sol1, sol2, sol3].every(sol => sol.fine.insideCount > 0 && sol.residual <= 1e-10);
+    if (resolved && r21 > 1 && r32 > 1 && diff32 * diff21 > 0 &&
+        Math.min(Math.abs(diff21), Math.abs(diff32)) > 1e-8) {
+      const ratio = diff32 / diff21;
+      const model = (p: number) => r21 ** p * Math.expm1(p * Math.log(r32)) / Math.expm1(p * Math.log(r21));
+      let lo = 1.1, hi = 2.6;
+      if (ratio >= model(lo) && ratio <= model(hi)) {
+        for (let i = 0; i < 48; i++) {
+          const mid = (lo + hi) / 2;
+          if (model(mid) < ratio) lo = mid; else hi = mid;
+        }
+        observedOrderP = (lo + hi) / 2;
       }
     }
-
-    const rPowP = Math.pow(2, orderP);
-    const poExtrapolated = f1 + (f1 - f2) / (rPowP - 1);
-    const gciFinePct = (1.25 * Math.abs((f1 - f2) / Math.max(1e-9, f1)) / (rPowP - 1)) * 100;
-    const uncertaintyAbs = (gciFinePct / 100) * poExtrapolated;
-
-    // Extrapolate integralW consistently with poExtrapolated
-    const extrapWMean = (2 * dhMm * dhMm) / poExtrapolated;
-    const extrapIntegralW = extrapWMean * areaMm2;
-    const wMaxExtrap = sol1.wMax + (sol1.wMax - sol2.wMax) / (rPowP - 1);
-
-    finalPoDarcy = poExtrapolated;
-    finalWMean = extrapWMean;
-    finalWMax = Math.max(sol1.wMax, wMaxExtrap);
-    finalIntegralW = extrapIntegralW;
-
+    const denom = observedOrderP === undefined ? undefined : Math.expm1(observedOrderP * Math.log(r21));
+    const estimate = denom === undefined ? undefined : f1 + (f1 - f2) / denom;
+    const extrapolationApplied = estimate !== undefined && Number.isFinite(estimate) && estimate > 0;
+    const uncertaintyAbs = extrapolationApplied ? 1.25 * Math.abs((f1 - f2) / denom!) : undefined;
+    finalPoDarcy = extrapolationApplied ? estimate! : f1;
+    finalWMean = extrapolationApplied ? (2 * dhMm * dhMm) / finalPoDarcy : sol1.wMean;
+    finalIntegralW = extrapolationApplied ? finalWMean * areaMm2 : sol1.integralW;
+    finalWMax = extrapolationApplied ? Math.max(sol1.wMax, sol1.wMax + (sol1.wMax - sol2.wMax) / denom!) : sol1.wMax;
     richardson = {
-      coarseRes: resCoarse,
-      mediumRes: resMed,
-      fineRes,
-      poCoarse: f3,
-      poMedium: f2,
-      poFine: f1,
-      poExtrapolated,
-      observedOrderP: orderP,
-      gciFinePct,
+      coarseRes: resCoarse, mediumRes: resMed, fineRes,
+      poCoarse: f3, poMedium: f2, poFine: f1,
+      extrapolationApplied,
+      poExtrapolated: extrapolationApplied ? estimate : undefined,
+      observedOrderP: extrapolationApplied ? observedOrderP : undefined,
+      gciFinePct: uncertaintyAbs === undefined ? undefined : (100 * uncertaintyAbs) / f1,
       uncertaintyAbs,
-      confirmedDecimals:
-        uncertaintyAbs < 0.0005 ? 4 : uncertaintyAbs < 0.005 ? 3 : uncertaintyAbs < 0.05 ? 2 : 1,
     };
   } else {
     onProgress?.(`Resolvendo malha ${fineRes}×${fineRes}`, 50);
@@ -888,7 +883,7 @@ export function solvePoiseuilleMultigrid(
     iterations: fineSolution.vCycles,
     residual: fineSolution.residual,
     solveTimeMs,
-    solverMethod: useRichardson
+    solverMethod: richardson?.extrapolationApplied
       ? `Multigrid FMG/V-Cycle + Richardson (${fineRes}×${fineRes})`
       : `Multigrid FMG/V-Cycle (${fineRes}×${fineRes})`,
     activeGridNodes: fineSolution.fine.insideCount,
